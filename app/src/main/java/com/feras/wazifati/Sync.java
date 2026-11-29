@@ -160,6 +160,7 @@ public final class Sync {
         j.text = o.optString("x"); j.shared = o.optInt("sh"); j.seen = seen ? 1 : 0;
         j.image = o.optString("im"); j.doubt = o.optInt("dt");
         j.kind = o.optString("k", "job"); j.tcat = o.optString("tc"); j.bond = o.optString("bd");
+        j.tr = o.optInt("tr", 50); j.verified = o.optInt("v"); j.flags = o.optString("fl"); j.untitled = o.optInt("ut");
         return j;
     }
 
@@ -185,12 +186,19 @@ public final class Sync {
             JSONObject o = a.getJSONObject(i);
             long id = o.optLong("id");
             if (o.optInt("h") == 1) { Store.get(c).delete(id); continue; }
+            // 3.9: فرصة أُظهرت بعد مراجعة الأدمن ← تُضاف كاملة
+            if (o.has("j")) { ArrayList<Store.Job> nl = new ArrayList<>(); nl.add(parseJob(o.getJSONObject("j"), false)); Store.get(c).insert(nl); }
             if (!o.optString("t").isEmpty()) Store.get(c).updateTitle(id, o.optString("t"), o.optString("o"));
             if (!o.isNull("s")) Store.get(c).updateClass(id, o.optString("s"), o.optString("g"), o.optString("c"));
             Store.get(c).updateDoubt(id, o.optInt("dt"));
             if (o.has("k")) Store.get(c).updateKind(id, o.optString("k", "job"), o.optString("tc"), o.optString("bd"));
         }
         sp.edit().putLong("changes_since", r.optLong("now", System.currentTimeMillis())).apply();
+    }
+
+    /** 3.9: إحصائيات مجهولة (بحث/تقديم) — أعداد فقط بلا ربط بشخص. */
+    static void ev(JSONObject o) {
+        new Thread(() -> { try { Api.post("/client/ev", o); } catch (Throwable ignored) { } }).start();
     }
 
     /** إعلانات الأدمن (قائمة الجرس) + الحد الأدنى للإصدار. */

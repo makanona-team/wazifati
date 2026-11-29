@@ -399,7 +399,8 @@ async def archive_pairs(client, ctx, pairs, tag):
         for p, m in chunk:
             f = getattr(m, "file", None) if m else None
             items.append({"name": (f.name if f else "") or (p.get("file") or {}).get("name", ""), "caption": (m.message if m else "") or "",
-                          "size": (p.get("file") or {}).get("size", ""), "howto": p.get("howto", ""), "text": await pdf_text(client, m, budget) if m else ""})
+                          "size": (p.get("file") or {}).get("size", ""), "howto": p.get("howto", ""), "text": await pdf_text(client, m, budget) if m else "",
+                          "sid": p.get("_sid")})
         try:
             cls = ctx.api("/tg/libclass", {"items": items}).get("items", [])
         except Exception:  # noqa
@@ -414,8 +415,12 @@ async def archive_pairs(client, ctx, pairs, tag):
                 a_id = am.id
                 await asyncio.sleep(2)
             p.update({"rights": c.get("rights", "unk"), "doctype": c.get("doctype", ""), "publisher": c.get("publisher", ""),
-                      "arch": a_id, "title": c.get("title", ""), "specs": c.get("specs", ""), "lang": c.get("lang", "")})
-            if c.get("rights") == "free":
+                      "arch": a_id, "title": c.get("title", ""), "specs": c.get("specs", ""), "lang": c.get("lang", ""),
+                      "hold": c.get("hold", 0), "mod_why": c.get("mod_why", "")})
+            did = getattr(getattr(m, "document", None), "id", None)
+            if did:
+                p["docid"] = str(did)
+            if c.get("rights") == "free" and not c.get("hold"):   # 3.9: الديني/المحجوب يُؤرشف فقط
                 lm = await client.send_file(un, m.media, caption=c.get("caption", ""), parse_mode="html")
                 ctx.libmap[k] = lm.id
                 p["open"], p["libmsg"] = f"https://t.me/{un}/{lm.id}", lm.id
@@ -423,6 +428,9 @@ async def archive_pairs(client, ctx, pairs, tag):
             else:
                 ctx.libmap[k] = f"a{a_id or 0}"
             known_keys(ctx).add(p["_key"])
+            if p.get("docid"):   # 3.9: الملف نفسه بأسماء مختلفة (نفس معرّف تيليغرام) لا يُؤرشف مرتين
+                ctx.libmap["D:" + p["docid"]] = ctx.libmap[k]
+                known_keys(ctx).add(p["docid"])
             ctx.dirty = True
             ctx.n_arch += 1
             done.append(p)
@@ -478,7 +486,8 @@ def _file_post(m, chat, via, q=""):
         return None
     un = getattr(chat, "username", None)
     url = f"https://t.me/{un}/{m.id}" if un else f"https://t.me/c/{chat.id}/{m.id}"
-    return {"_key": fkey(f["name"], f["size"]), "file": f, "url": url, "open": url, "name": f["name"], "size": f["size"],
+    did = getattr(getattr(m, "document", None), "id", None)
+    return {"_key": fkey(f["name"], f["size"]), "_did": str(did) if did else "", "file": f, "url": url, "open": url, "name": f["name"], "size": f["size"],
             "caption": (m.message or "")[:1500], "date": int(m.date.timestamp() * 1000), "srcName": getattr(chat, "title", "") or un or "",
             "via": via, "q": q}
 
@@ -487,7 +496,7 @@ def _register(ctx, posts, sid=None):
     if not posts:
         return
     items = [{k: p.get(k) for k in ("url", "name", "size", "caption", "date", "srcName", "via", "q", "rights", "doctype",
-                                    "publisher", "arch", "title", "specs", "lang", "libmsg")} for p in posts]
+                                    "publisher", "arch", "title", "specs", "lang", "libmsg", "hold", "mod_why", "docid")} for p in posts]
     for it in items:
         it["sourceId"] = sid
     try:
@@ -529,7 +538,8 @@ async def learn_files(client, ctx, chans):
                 got_hi = max(got_hi, m.id)
                 got_lo = m.id if not got_lo else min(got_lo, m.id)
                 p = _file_post(m, ent, "chan")
-                if p and p["_key"] not in seen:
+                if p and p["_key"] not in seen and p["_did"] not in seen:
+                    p["_sid"] = s["id"]
                     pairs.append((p, m))
             if first:
                 cs["lo"] = got_lo
@@ -542,7 +552,8 @@ async def learn_files(client, ctx, chans):
                     n_old += 1
                     cs["lo"] = m.id
                     p = _file_post(m, ent, "chan")
-                    if p and p["_key"] not in seen:
+                    if p and p["_key"] not in seen and p["_did"] not in seen:
+                        p["_sid"] = s["id"]
                         pairs.append((p, m))
                 if n_old == 0:
                     cs["done"] = True
@@ -605,7 +616,7 @@ async def lib_search(client, ctx, jobs):
                 if not p:
                     continue
                 res["found"] += 1
-                if p["_key"] not in seen and p["_key"] not in {x["_key"] for x, _ in pairs}:
+                if p["_key"] not in seen and p["_did"] not in seen and p["_key"] not in {x["_key"] for x, _ in pairs}:
                     pairs.append((p, m))
             pairs = pairs[:25 if j.get("manual") else 8]
             done = []

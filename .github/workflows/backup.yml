@@ -42,7 +42,10 @@ jobs:
           WZ_KEY=$(printf '%s' "$SIGN_PASS:wazifati-ingest" | sha256sum | cut -c1-40)
           DATE=$(date -u +%Y-%m-%d)
           OUT="wazifati-backup-$DATE.json.gz.enc"
-          curl -fsSL -H "X-Key: $WZ_KEY" "$WZ_API/admin/backup" | gzip -c > backup.json.gz
+          curl -fsSL -H "X-Key: $WZ_KEY" "$WZ_API/admin/backup" > backup.json
+          # 3.9: ملخص للمطوّر في البوت: الحجم وعدد الجداول والصفوف
+          SUM=$(python3 -c "import json;d=json.load(open('backup.json'));t=d.get('tables',{});print(len(t), sum(len(v) for v in t.values()), ' • '.join(f'{k} {len(v)}' for k,v in sorted(t.items(), key=lambda x:-len(x[1]))[:6]))")
+          gzip -c backup.json > backup.json.gz && rm -f backup.json
           SIZE=$(stat -c%s backup.json.gz)
           echo "Exported compressed size: $SIZE bytes"
           if [ "$SIZE" -lt 40 ]; then echo "::error::الملف المصدّر فارغ أو غير صالح"; exit 1; fi
@@ -51,6 +54,13 @@ jobs:
           openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in backup.json.gz -out "$OUT" -pass env:ENC_PASS
           rm -f backup.json.gz
           echo "OUT=$OUT" >> "$GITHUB_ENV"
+          read NT NR TOP <<< "$SUM"
+          MSG="🗄 نسخة احتياطية يومية ✅ $DATE
+          الحجم المضغوط: $((SIZE / 1024)) KB • الجداول: $NT • الصفوف: $NR
+          الأكبر: $(echo "$SUM" | cut -d' ' -f3-)
+          محفوظة مشفّرة 30 يوماً في GitHub Actions."
+          python3 -c "import json,sys;print(json.dumps({'text':sys.argv[1]}))" "$(echo "$MSG" | sed 's/^ *//')" > note.json
+          curl -fsS -X POST -H "X-Key: $WZ_KEY" -H 'Content-Type: application/json' --data-binary @note.json "$WZ_API/tg/notify" > /dev/null || echo "تعذّر إرسال الملخص"
 
       - name: رفع النسخة المشفّرة كـ Artifact خاص (30 يوماً)
         uses: actions/upload-artifact@v4

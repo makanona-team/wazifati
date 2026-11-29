@@ -58,6 +58,7 @@ public final class Apps {
             if (j != null) { o.put("t", j.title); o.put("o", j.org); o.put("dl", j.deadline); }
             if (method != null && !method.isEmpty()) o.put("m", method);
             String old = o.optString("s");
+            if (applied(status) && !applied(old)) { try { JSONObject e = new JSONObject(); e.put("k", "applied"); Sync.ev(e); } catch (Exception ignored) { } }
             // «فتحت التقديم» لا يُنزل حالة أعلى منه
             if ("opened".equals(status) && !old.isEmpty() && !"opened".equals(old)) { o.put("u", now); a.put(k, o); save(c, a); return; }
             o.put("s", status);

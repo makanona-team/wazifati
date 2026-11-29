@@ -37,8 +37,8 @@ export const SPECS = [
   ['wash', 'مياه وإصحاح WASH', ['مياه', 'اصحاح', 'صرف صحي', 'نظافه', 'wash', 'water', 'sanitation', 'hygiene']],
   ['livelihoods', 'سبل عيش وأمن غذائي وزراعة', ['سبل العيش', 'سبل عيش', 'امن غذايي', 'زراع', 'بيطر', 'ثروه حيوانيه', 'مهندس زراعي', 'livelihood', 'food security', 'fsl', 'agricultur', 'agronom', 'veterinar', 'livestock', 'cash transfer', 'cash assistance', 'cva', 'economic recovery', 'early recovery', 'small business', 'تمكين اقتصادي']],
   ['education', 'تعليم', ['تعليم', 'معلم', 'مدرس', 'مدرسه', 'تربوي', 'روضه', 'مرشد نفسي', 'teacher', 'education', 'tutor', 'school', 'learning', 'instructor', 'facilitator', 'ميسر', 'محو اميه']],
-  ['engineering', 'هندسة ومأوى وإعادة تأهيل', ['مهندس', 'هندس', 'مشرف موقع', 'مراقب فني', 'اعاده تاهيل', 'ترميم', 'انشاء', 'مساح', 'كهربا', 'ميكانيك', 'مهندس مدني', 'هندسه مدنيه', 'معماري', 'engineer', 'engineering', 'shelter', 'rehabilitation', 'construction', 'site supervisor', 'surveyor', 'civil engineer', 'mechanical', 'electrical', 'architect', 'infrastructure', 'quantity', 'autocad', 'nfi']],
-  ['oil', 'نفط وطاقة', ['نفط', 'بترول', 'الغاز', 'غاز طبيعي', 'الطاقه', 'طاقه شمسيه', 'حقول', 'مصفاه', 'oil', 'petroleum', 'gas', 'energy', 'solar', 'refiner', 'drilling', 'حفر ابار', 'power plant', 'محطه توليد', 'hse', 'سلامه مهنيه']],
+  ['engineering', 'هندسة ومأوى وإعادة تأهيل', ['مهندس', 'هندس', 'مشرف موقع', 'مراقب فني', 'اعاده تاهيل', 'ترميم', 'انشاء', 'مساح', 'كهربا', 'ميكانيك', 'مهندس مدني', 'هندسه مدنيه', 'معماري', 'engineer', 'engineering', 'shelter', 'rehabilitation', 'construction', 'site supervisor', 'surveyor', 'civil engineer', 'mechanical', 'electrical', 'architect', 'infrastructure', 'quantity', 'autocad', 'nfi', 'لحام', 'welding', 'مضخات', 'pumps', 'hvac', 'تكييف', 'خرسانه', 'concrete', 'structural', 'انشايي', 'asme']],
+  ['oil', 'نفط وطاقة', ['نفط', 'بترول', 'الغاز', 'غاز طبيعي', 'الطاقه', 'طاقه شمسيه', 'حقول', 'مصفاه', 'oil', 'petroleum', 'gas', 'energy', 'solar', 'refiner', 'drilling', 'حفر ابار', 'power plant', 'محطه توليد', 'hse', 'سلامه مهنيه', 'api 650', 'api 653', 'api 1104', 'api std', 'خزانات نفط', 'خطوط انابيب', 'انابيب نفط', 'pipeline', 'مفتش لحام', 'welding inspector', 'ابار نفط', 'wellhead', 'حقل نفطي', 'حقول نفطيه']],
   ['it', 'تقنية معلومات واتصالات وبرمجة', ['تقنيه معلومات', 'برمج', 'مطور', 'شبكات', 'دعم فني', 'اتصالات', 'حاسوب', 'كمبيوتر', 'it officer', 'it assistant', 'ict', 'developer', 'software', 'programmer', 'network', 'system admin', 'web', 'frontend', 'front-end', 'backend', 'back-end', 'full stack', 'flutter', 'android', 'ios', 'devops', 'database', 'cyber', 'ui/ux', 'graphic design', 'مصمم جرافيك', 'تصميم']],
   ['management', 'إدارة برامج وتنسيق', ['منسق', 'مدير مشروع', 'مدير برنامج', 'مدير برامج', 'مدير منطقه', 'مدير مكتب', 'اداره مشاريع', 'شراكات', 'منح', 'coordinator', 'project manager', 'programme manager', 'program manager', 'area manager', 'country director', 'head of', 'team leader', 'team lead', 'partnership', 'grants', 'business development', 'proposal', 'director', 'project officer', 'program officer', 'programme officer']],
   ['media', 'إعلام وتواصل وترجمة', ['اعلام', 'صحفي', 'مسؤول تواصل', 'التواصل الخارجي', 'علاقات عامه', 'تصوير', 'مونتاج', 'صانع محتوي', 'كاتب محتوي', 'ترجم', 'مترجم', 'مناصره', 'communications officer', 'communication officer', 'communications manager', 'media', 'journalist', 'photograph', 'video', 'content creator', 'content writer', 'translat', 'interpret', 'advocacy', 'public relation', 'social media', 'marketing']],
@@ -208,6 +208,7 @@ export function findTitle(text) {
     const cn = norm(c);
     if (GENERIC_LINE.test(cn) && c.length < 45 && !SPECS.some(s => s.re.test(cn))) continue;
     if (/^(السلام|مرحبا|اهلا|صباح|مساء|hello|hi|dear)/i.test(cn)) continue;
+    if (badTitle(c)) continue;   // 3.9: عنوان فقرة أو اسم مدينة ليس مسمى وظيفياً
     const an = cn.match(ANNOUNCE);
     if (an && an[1].length >= 3) return shortTitle(cleanLine(an[1]));
     return shortTitle(c);
@@ -250,14 +251,19 @@ export function classify(text, opts = {}) {
   const head = ' ' + norm(raw.slice(0, 700)).replace(/\s+/g, ' ') + ' ';
 
   const isJob = opts.force || (raw.length >= 40 && JOBWORDS.test(n));
-  const title = findTitle(raw).slice(0, 140);
+  let title = findTitle(raw).slice(0, 140);
+  const untitled = badTitle(title);   // 3.9: بلا مسمى واضح ← غير مصنّف ويُعرض في الآخر
+  if (untitled) title = '';
   const titleN = ' ' + norm(title) + ' ';
 
   // الاختصاص: من المسمى أولاً، ثم من أول النص
   let specs = SPECS.filter(s => s.re.test(titleN)).map(s => s.id);
+  // 3.9: كلمات تعلّمها المصنِّف من تصحيحات الأدمن (كلمة في المسمى ← اختصاص)
+  for (const [w, sp] of opts.learned || []) if (titleN.includes(' ' + w + ' ') && !specs.includes(sp)) specs.push(sp);
   if (!specs.length) specs = SPECS.filter(s => s.re.test(head)).map(s => s.id).slice(0, 3);
   else if (!specs.includes('oil') && SPECS.find(s => s.id === 'oil').re.test(head)) specs.push('oil');
   if (TENDER.test(head)) specs = ['tender'];
+  if (untitled && specs[0] !== 'tender') specs = ['other'];
   if (!specs.length) specs = ['other'];
 
   // المحافظات
@@ -285,6 +291,7 @@ export function classify(text, opts = {}) {
 
   return {
     isJob: !!isJob,
+    untitled,
     title: title || 'فرصة عمل',
     org,
     specs,
@@ -399,4 +406,88 @@ export function learnInfo(text, links = []) {
   const cert = /(شهاده|certificate|certified|معتمد)/i.test(n) ? 1 : 0;
   const link = findApply(raw, links) || '';
   return { free, lang, cert, link };
+}
+
+// ===== 3.9: فلتر المحتوى (شرعي/أخلاقي) + الإعلانات الموجّهة للإناث + التواصل الهاتفي =====
+// مطابقة «كلمة كاملة» للعربية مع السوابق واللواحق الشائعة (حتى لا تطابق «بار» داخل «أخبار»)
+function wrx(list) {
+  const B = '[\\s.,،!؟?:;()\\[\\]«»"\'\\/\\-_*#|]';
+  const parts = list.map(w => norm(w).trim()).filter(Boolean).map(w => {
+    const e = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    return /^[a-z0-9]/.test(w) ? `\\b${e}\\b` : `(?:^|${B})(?:و|ف|ب|ل|ك)?(?:ال|لل)?${e}(?:ات|ين|ون|ه|ها|يه|يات|ي)?(?=$|${B})`;
+  });
+  return parts.length ? new RegExp(parts.join('|'), 'i') : /$^/;
+}
+const MOD_BLOCK = wrx(['خمر', 'خمور', 'مشروبات روحيه', 'مشروبات كحوليه', 'كحوليات', 'نبيذ', 'بيره', 'بار', 'ملهي', 'ملاهي', 'ملهي ليلي', 'كباريه', 'ديسكو', 'نايت كلوب', 'night club', 'nightclub', 'bartender', 'بارمان', 'barman', 'liquor', 'wine',
+  'قمار', 'كازينو', 'مراهنات', 'رهانات', 'مراهنه', 'betting', 'casino', 'poker', 'بوكر', 'روليت',
+  'escort', 'اسكورت', 'webcam', 'ويب كام', 'onlyfans', 'بنات ليل', 'فتيات ليل',
+  'تزوير', 'مزوره', 'مزور', 'شهادات مزوره', 'جوازات مزوره', 'وثائق مزوره', 'تهريب', 'مهرب', 'مهربين',
+  'تسويق شبكي', 'التسويق الهرمي', 'هرمي', 'qnet', 'كيونت', 'كيو نت']);
+const MOD_REVIEW = wrx(['كحول', 'يانصيب', 'مساج', 'تدليك', 'تعارف', 'دردشه', 'محادثات', 'بث مباشر', 'مضيفه بث', 'عارضه', 'عارضات', 'موديل', 'model', 'مخدرات', 'حشيش', 'كبتاغون', 'كبتاجون', 'مرافقه', 'سهرات', 'حفلات ليليه', 'طايفي', 'طايفيه', 'روافض', 'نصيري', 'نصيريه']);
+const RELIGIOUS_JOB = wrx(['امام', 'امام مسجد', 'خطيب', 'خطيب جمعه', 'موذن', 'محفظ', 'محفظه', 'تحفيظ', 'حفظ القران', 'تجويد', 'داعيه', 'دعاه', 'الدعوه الاسلاميه', 'شرعي', 'مدرس شريعه', 'معلم شريعه', 'تربيه اسلاميه', 'تربيه دينيه', 'مدرس دين', 'معلم دين', 'قس', 'كاهن', 'راهب', 'راهبه', 'تبشير', 'مبشر', 'كنيسه', 'خادم كنيسه', 'مرتل', 'مسجد', 'جامع', 'حوزه', 'حسينيه']);
+const RELIGIOUS = wrx(['قران', 'القران الكريم', 'تفسير', 'تجويد', 'حديث شريف', 'الحديث النبوي', 'السنه النبويه', 'سيره نبويه', 'فقه', 'الفقه', 'اصول الفقه', 'شريعه', 'فتوي', 'فتاوي', 'عقيده', 'توحيد', 'دعوه', 'داعيه', 'خطبه', 'خطب الجمعه', 'تزكيه', 'تصوف', 'صوفيه', 'اذكار', 'ادعيه', 'رقيه', 'انجيل', 'الكتاب المقدس', 'لاهوت', 'كنيسه', 'تبشير', 'حوزه', 'شيعه', 'اثني عشريه', 'مذهب', 'المذاهب', 'ديني', 'دينيه', 'اسلامي', 'اسلاميه', 'مسيحي', 'مسيحيه', 'islamic', 'quran', 'hadith', 'fiqh', 'bible', 'theology', 'church', 'sharia']);
+const FEMALE = wrx(['صبايا', 'صبيه', 'بنات', 'فتيات', 'فتاه', 'انسه', 'انسات', 'سيدات', 'سيده', 'نساء', 'اناث', 'انثي', 'خادمه', 'عامله منزليه', 'عاملات منزليات', 'مربيه', 'مربيه اطفال', 'جليسه', 'جليسه اطفال', 'سكرتيره', 'موظفه استقبال', 'مضيفه', 'عارضه', 'female', 'females', 'girls', 'women only', 'nanny', 'babysitter', 'housemaid', 'maid']);
+const MALE = wrx(['شباب', 'شاب', 'ذكور', 'رجال', 'رجل', 'male', 'males', 'men only']);
+const FEMALE_RISK = wrx(['صوره شخصيه', 'ارسال صوره', 'ارسال صورتك', 'مع صوره', 'حسنه المظهر', 'حسن المظهر', 'مظهر لايق', 'مظهر جيد', 'جميله', 'انيقه', 'عزباء', 'غير متزوجه', 'لا يتجاوز عمرها', 'عمر لا يتجاوز', 'سن لا يتجاوز', 'العمر من', 'دوام ليلي', 'دوام مسايي', 'مبيت', 'سكن مومن', 'السكن مومن', 'السكن مع', 'راتب مغري', 'رواتب مغريه', 'بدون خبره', 'لا يشترط الخبره', 'خاص', 'خاصه']);
+const PHONE_RX = /(?:\+|00)?963[\s-]?9\d(?:[\s-]?\d){7}|\b09\d(?:[\s-]?\d){7}\b|wa\.me\/\d+/;
+const FREE_MAIL = /@(gmail|hotmail|yahoo|outlook|live|icloud|yandex|mail)\./i;
+
+/** هل الجهة «رسمية موثوقة»: أممية/حكومية، أو منظمة معروفة، أو بريد/موقع رسمي */
+export function formalOrg(text, c = {}) {
+  const raw = String(text || '');
+  const mails = raw.match(/[\w.+-]+@[\w-]+\.[\w.]+/g) || [];
+  const officialMail = mails.some(m => !FREE_MAIL.test(m));
+  const site = /https?:\/\/(?!(?:t\.me|wa\.me|chat\.whatsapp|(?:www\.)?(?:facebook|fb|instagram|twitter|x|tiktok|youtube)\.com|forms\.gle|docs\.google))[\w.-]+\.[a-z]{2,}/i.test(raw);
+  if (c.sector === 'un' || c.sector === 'gov') return true;
+  if (c.sector === 'ngo' && (officialMail || site || (c.org && NGO.test(' ' + norm(c.org) + ' ')))) return true;
+  return officialMail;
+}
+
+/**
+ * moderate(text, c, opts) → { level: 0 ok | 1 review | 2 block, why: [..], female, phoneOnly, religious }
+ * opts.kw = { block: [], review: [] } كلمات الأدمن الإضافية؛ opts.learn ملف/منشور تعلّم؛ opts.relok مصدر ديني موثوق.
+ */
+export function moderate(text, c = {}, opts = {}) {
+  const raw = String(text || '');
+  const n = ' ' + norm(raw).replace(/\s+/g, ' ') + ' ';
+  const head = ' ' + norm(String(c.title || '') + ' ' + raw.slice(0, 400)).replace(/\s+/g, ' ') + ' ';
+  const why = [];
+  const kw = opts.kw || {};
+  const kb = (kw.block || []).length ? wrx(kw.block) : null, kr = (kw.review || []).length ? wrx(kw.review) : null;
+  const hit = (re, s) => { const m = s.match(re); return m ? m[0].replace(/^[^\p{L}\p{N}]+/u, '').trim() : ''; };
+  let level = 0, h;
+  // سياق التوعية/المكافحة لا يُحجب (مكافحة المخدرات، مكافحة التهريب…) ← مراجعة فقط
+  const awareness = /(مكافحه|التوعيه|توعيه|الوقايه|اعاده تاهيل|علاج الادمان|ضحايا|counter|prevention|awareness)/.test(n);
+  if ((h = hit(MOD_BLOCK, n)) || (kb && (h = hit(kb, n)))) { level = awareness ? 1 : 2; why.push((awareness ? 'سياق توعية: ' : 'محجوب: ') + h); }
+  else if (!awareness && ((h = hit(MOD_REVIEW, n)) || (kr && (h = hit(kr, n))))) { level = 1; why.push('كلمة تحتاج مراجعة: ' + h); }
+  const religious = opts.learn ? !!(h = hit(RELIGIOUS, ' ' + norm(String(c.title || '') + ' ' + raw.slice(0, 600)) + ' ')) : !!(h = hit(RELIGIOUS_JOB, head));
+  if (religious && !opts.relok) { level = Math.max(level, 1); why.push('محتوى ديني: ' + h); }
+  let female = false, phoneOnly = false;
+  if (!opts.learn) {
+    const formal = formalOrg(raw, c);
+    const fh = hit(FEMALE, head) || (/(مطلوب|نحتاج|بحاجه)/.test(head) && hit(FEMALE, n));
+    const mh = hit(MALE, head);
+    female = !!fh && !(mh && !fh);
+    const phone = PHONE_RX.test(raw), mail = /[\w.+-]+@[\w-]+\.[\w.]+/.test(raw);
+    const link = /https?:\/\/(?!(?:t\.me|wa\.me|chat\.whatsapp))/i.test(raw);
+    phoneOnly = phone && !mail && !link && !formal;
+    if (female && !formal) {
+      level = Math.max(level, 1);
+      const risk = []; let rm; const re = new RegExp(FEMALE_RISK.source, 'gi');
+      while ((rm = re.exec(n)) && risk.length < 4) risk.push(rm[0].replace(/^[^\p{L}\p{N}]+/u, '').trim());
+      why.push('موجّه للإناث (' + fh + ')' + (risk.length ? ' + ' + risk.join('، ') : '') + (phoneOnly ? ' + تواصل هاتفي فقط' : ''));
+    }
+  }
+  return { level, why, female, phoneOnly, religious, male: !opts.learn && !!hit(MALE, head) };
+}
+
+// عنوان «غير واضح»: مدينة فقط، عنوان فقرة، أو كلمة عامة ← غير مصنّف
+const SECTION_TITLE = new RegExp('^(ال)?(' + ['مهام', 'المهام والمسؤوليات', 'مهام والمسؤوليات', 'المهام والمسؤوليات الرئيسية', 'المسؤوليات', 'المتطلبات', 'الشروط', 'المؤهلات', 'الخبرات', 'الوصف الوظيفي', 'وصف الوظيفة', 'المزايا', 'طريقة التقديم', 'للتقديم', 'ملاحظة', 'ملاحظات', 'التفاصيل', 'تفاصيل', 'مطلوب', 'مطلوبين', 'مطلوب للعمل', 'فرصة عمل', 'فرص عمل', 'وظيفة شاغرة', 'شاغر', 'إعلان', 'إعلان توظيف', 'عاجل', 'responsibilities', 'requirements', 'qualifications', 'duties', 'job description', 'how to apply', 'vacancy', 'job', 'jobs', 'hiring'].map(w => norm(w).replace(/^ال/, '')).join('|') + ')\\s*[:：\\-–—.]?$', 'i');
+export function badTitle(t) {
+  const n = norm(String(t || '')).replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (n.length < 3) return true;
+  if (SECTION_TITLE.test(n)) return true;
+  if (GOVS.some(g => n === norm(g.name) || n === norm(g.name).replace(/^ال/, ''))) return true;
+  if (/^(سوريا|سوريه|syria|ريف|مدينه|محافظه)\s*\S{0,12}$/.test(n) && n.split(' ').length <= 2) return true;
+  return false;
 }

@@ -73,6 +73,14 @@ public class MainActivity extends Activity {
 
     private String query = "";
     private String quickGov = null;
+    private boolean restOpen = false;   // 3.9: قسم «غير مصنّف» مطوي في آخر القائمة
+    private String loggedQ = "";
+    private final Runnable qLog = () -> {
+        String q0 = query;
+        if (q0.length() < 2 || q0.equals(loggedQ) || tenderMode) return;
+        loggedQ = q0;
+        Sync.ev(jo("k", "q", "q", q0, "n", adapter == null ? 0 : adapter.items.size()));
+    };
     private boolean useFilter = true, onlyNew = false, onlyShared = false;
     private int savedMode = 0;
     private boolean sortMatch = false;
@@ -1068,7 +1076,12 @@ public class MainActivity extends Activity {
             lv.addFooterView(lk, null, false);
         }
         lv.setAdapter(adapter);
-        lv.setOnItemClickListener((p, v, pos, id) -> { if (pos < adapter.items.size()) openJob(adapter.items.get(pos)); });
+        lv.setOnItemClickListener((p, v, pos, id) -> {
+            if (pos >= adapter.items.size()) return;
+            Store.Job jj = adapter.items.get(pos);
+            if (jj.id < 0) { restOpen = !restOpen; applyList(); return; }
+            openJob(jj);
+        });
         lv.setEmptyView(emptyView(l));
         l.addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -1090,7 +1103,8 @@ public class MainActivity extends Activity {
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             public void onTextChanged(CharSequence s, int a, int b, int c) { }
-            public void afterTextChanged(Editable s) { query = s.toString().trim(); clr.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE); bellUi.run(); applyList(); }
+            public void afterTextChanged(Editable s) { query = s.toString().trim(); clr.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE); bellUi.run(); applyList();
+                ui.removeCallbacks(qLog); ui.postDelayed(qLog, 2500); }
         });
         applyList();
         return l;
@@ -1264,6 +1278,7 @@ public class MainActivity extends Activity {
     // ===== 3.2: «طلباتي» =====
     private void trackApply(Store.Job j, String method) {
         if (j == null || j.tender()) return;
+        Sync.ev(jo("k", "apply", "id", j.id, "m", method));
         Apps.set(this, j, j.id, "opened", method);
         Store.p(this).edit().putLong("ap_id", j.id).putLong("ap_at", System.currentTimeMillis()).apply();
     }
@@ -1394,7 +1409,8 @@ public class MainActivity extends Activity {
         Set<String> hidden = Store.set(this, "hidden");
         Search.Query sq = Search.parse(query);
         Match.Profile prof = !tenderMode && Match.enabled(this) ? Match.profile(this) : null;
-        ArrayList<Store.Job> out = new ArrayList<>();
+        ArrayList<Store.Job> out = new ArrayList<>(), rest = new ArrayList<>();
+        boolean specF = useF && !tenderMode && !f.specs.isEmpty();
         for (Store.Job j : all) {
             if (j.tender() != tenderMode) continue;
             if (hidden.contains(String.valueOf(j.id))) continue;
@@ -1404,11 +1420,22 @@ public class MainActivity extends Activity {
                     Set<String> g = new HashSet<>(Arrays.asList(j.govs.split(",")));
                     if (!g.contains(quickGov) && !g.contains("all")) continue;
                 } else if (useF && !tf.match(j)) continue;
-            } else if (quickGov != null) {
-                Set<String> g = new HashSet<>(Arrays.asList(j.govs.split(",")));
-                if (!g.contains(quickGov) && !g.contains("all")) continue;
-                if (useF && !f.matchNoGov(j)) continue;
-            } else if (useF && !f.match(j)) continue;
+            } else {
+                // 3.9: غير المصنّف (بلا مسمى/عام كثير الاختصاصات) لا يُحسب مطابقاً لاختصاصك؛ يذهب لآخر القائمة
+                boolean unc = j.unclassified();
+                if (quickGov != null) {
+                    Set<String> g = new HashSet<>(Arrays.asList(j.govs.split(",")));
+                    if (!g.contains(quickGov) && !g.contains("all")) continue;
+                    if (useF && !unc && !f.matchNoGov(j)) continue;
+                } else if (useF && (unc ? !f.matchGovSector(j) : !f.match(j))) continue;
+                if (unc && (specF || j.untitled == 1)) {
+                    if (hideExp && Store.expired(j)) continue;
+                    if (!sq.isEmpty()) { if (j.hay == null) j.hay = Search.hay(j); if (!sq.matches(j.hay)) continue; }
+                    if (onlyNew && j.seen != 0) continue;
+                    rest.add(j);
+                    continue;
+                }
+            }
             if (hideExp && Store.expired(j)) continue;
             if (hideDoubt && j.doubt == 1) continue;
             if (onlyNew && j.seen != 0) continue;
@@ -1421,15 +1448,36 @@ public class MainActivity extends Activity {
             out.add(j);
         }
         String sm = sortMode();
+        if (sm.equals("recent")) { trustSort(out); trustSort(rest); }
         if (sm.equals("match") && prof != null) out.sort((x, y) -> y.match != x.match ? y.match - x.match : Long.compare(y.posted, x.posted));
         else if (sm.equals("deadline")) out.sort((x, y) -> {
             int dx = deadlineRank(x), dy = deadlineRank(y);
             return dx != dy ? Integer.compare(dx, dy) : Long.compare(y.posted, x.posted);
         });
         adapter.q = sq;
+        int matched = out.size();
+        if (!rest.isEmpty()) {
+            Store.Job hdr = new Store.Job();
+            hdr.id = -1;
+            hdr.title = "📂 غير مصنّف (" + rest.size() + ") — " + (restOpen ? "اضغط للطيّ" : "اضغط للعرض");
+            out.add(hdr);
+            if (restOpen) out.addAll(rest);
+        }
         adapter.set(out);
-        if (!sq.isEmpty()) countLabel.setText("🔎 " + out.size() + " نتيجة لـ «" + query + "»" + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + " • من أصل " + all.size() + " فرصة");
-        else countLabel.setText(out.size() + (tenderMode ? " مناقصة" : " فرصة") + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + (all.size() != out.size() ? " من أصل " + all.size() : ""));
+        if (!sq.isEmpty()) countLabel.setText("🔎 " + matched + " نتيجة لـ «" + query + "»" + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + " • من أصل " + all.size() + " فرصة");
+        else countLabel.setText(matched + (tenderMode ? " مناقصة" : " فرصة") + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + (all.size() != out.size() ? " من أصل " + all.size() : ""));
+    }
+
+    /** 3.9: «الأحدث»: يوماً بيوم، وداخل اليوم الموثوق أولاً ثم الأعلى ثقة ثم الأحدث. */
+    private static void trustSort(List<Store.Job> l) {
+        l.sort((x, y) -> {
+            long dx = (x.posted + 3 * 3600_000L) / Store.DAY, dy = (y.posted + 3 * 3600_000L) / Store.DAY;
+            if (dx != dy) return Long.compare(dy, dx);
+            if (x.verified != y.verified) return y.verified - x.verified;
+            int tx = x.tr / 20, ty = y.tr / 20;
+            if (tx != ty) return ty - tx;
+            return Long.compare(y.posted, x.posted);
+        });
     }
 
     private String sortMode() {
@@ -1475,6 +1523,8 @@ public class MainActivity extends Activity {
         }
 
         @Override public int getCount() { return items.size(); }
+        @Override public int getViewTypeCount() { return 2; }
+        @Override public int getItemViewType(int i) { return items.get(i).id < 0 ? 1 : 0; }
         @Override public Object getItem(int i) { return items.get(i); }
         @Override public long getItemId(int i) { return items.get(i).id; }
 
@@ -1482,6 +1532,14 @@ public class MainActivity extends Activity {
         public View getView(int pos, View cv, ViewGroup parent) {
             Holder h;
             Context c = MainActivity.this;
+            if (items.get(pos).id < 0) {   // 3.9: عنوان قسم «غير مصنّف»
+                TextView t = cv instanceof TextView ? (TextView) cv : text(c, "", 14, PRIMARY, true);
+                t.setText(items.get(pos).title);
+                t.setGravity(Gravity.CENTER);
+                t.setPadding(dp(c, 12), dp(c, 14), dp(c, 12), dp(c, 14));
+                t.setBackground(round(c, CARD, 12));
+                return t;
+            }
             if (cv == null) {
                 h = new Holder();
                 // 3.4: بطاقة بتسلسل واضح — مربع الأيام الباقية، ثم العنوان، الجهة، سطر المكان والاختصاص
@@ -1558,7 +1616,7 @@ public class MainActivity extends Activity {
             } else h.tags.setText((g.isEmpty() ? "غير محدد" : g) + " • " + (s.isEmpty() ? "غير مصنف" : s));
             h.box.removeAllViews();
             h.box.addView(countdownBox(j, 58), new FrameLayout.LayoutParams(-1, -2));
-            h.meta.setText((j.doubt == 1 ? "⚠️ قد لا يكون وظيفة • " : "") + ago(j.posted) + " • " + j.src + (j.nSrc > 1 ? " +" + (j.nSrc - 1) : ""));
+            h.meta.setText((j.verified == 1 ? "✅ موثوق • " : "") + (j.phoneOnly() ? "📞 تواصل هاتفي فقط، تحقّق قبل الذهاب • " : "") + (j.doubt == 1 ? "⚠️ قد لا يكون وظيفة • " : "") + ago(j.posted) + " • " + j.src + (j.nSrc > 1 ? " +" + (j.nSrc - 1) : ""));
             String id = String.valueOf(j.id);
             h.marks.setText((favs.contains(id) ? "⭐" : "") + (applied.contains(id) ? "✅" : "") + (j.shared != 0 ? "🤝" : "") + (j.image.isEmpty() ? "" : "📷"));
             if (showMatch && !j.tender() && j.match < 0) { Match.Profile pf = Match.profile(c); if (pf != null) j.match = Match.score(c, j, pf).pct; }
@@ -4297,12 +4355,14 @@ public class MainActivity extends Activity {
     }
 
     // ===== 3.5: اكتشاف قنوات التوظيف =====
+    private String discPu = "all";   // 3.9: 💼 وظائف / 🎓 تعلّم / الكل
+
     private void adminDisc(int state) {
         Dialog[] dh = new Dialog[1];
         LinearLayout l = fullDialog("📡 القنوات المكتشفة", dh);
         l.addView(text(this, "⏳", 14, MUTED, false));
         dh[0].show();
-        get("/admin/disc?state=" + state, r -> {
+        get("/admin/disc?state=" + state + "&pu=" + discPu, r -> {
             l.removeAllViews();
             JSONObject cn = r.optJSONObject("counts");
             LinearLayout top = card(this);
@@ -4325,6 +4385,14 @@ public class MainActivity extends Activity {
             });
             top.addView(kw, lpm(this, -1, -2, 6, 0));
             l.addView(top, lpm(this, -1, -2, 0, 8));
+            LinearLayout pus = row(this);
+            String[][] pn = {{"job", "💼 وظائف"}, {"learn", "🎓 تعلّم"}, {"all", "الكل"}};
+            for (String[] x : pn) {
+                TextView t = chip(this, x[1], x[0].equals(discPu));
+                t.setOnClickListener(v -> { discPu = x[0]; dh[0].dismiss(); adminDisc(state); });
+                pus.addView(t, weight());
+            }
+            l.addView(pus, lpm(this, -1, -2, 0, 6));
             LinearLayout tabs = row(this);
             String[] tn = {"⏳ بانتظار (" + (cn == null ? 0 : cn.optInt("pending")) + ")", "✅ مضافة (" + (cn == null ? 0 : cn.optInt("added")) + ")", "🚫 متجاهلة (" + (cn == null ? 0 : cn.optInt("ignored")) + ")"};
             for (int i = 0; i < 3; i++) {
