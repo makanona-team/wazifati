@@ -635,6 +635,49 @@ async def lib_search(client, ctx, jobs):
         ctx.log(f"تعذّر حفظ نتائج البحث: {e}")
 
 
+async def bot_copy(client, ctx, arch, items):
+    """يرسل الملف للبوت ليحفظ معرّفه (نسخة احتياطية)، ثم يحذف الرسالة من المحادثة بعد ثوانٍ:
+    البوت يكون قد حفظ المعرّف، والمعرّف يبقى صالحاً بعد الحذف."""
+    bot = ctx.libcfg.get("bot")
+    if not arch or not bot or not items:
+        return
+    sent = []
+    try:
+        for r in items:
+            if ctx.left() < 90:
+                break
+            ms = await client.get_messages(arch, ids=[r["arch"]])
+            m = ms[0] if ms and ms[0] and getattr(ms[0], "media", None) else None
+            if m:
+                sm = await client.send_file(bot, m.media, caption=f"lib:{r['id']}")
+                sent.append(sm.id)
+                await asyncio.sleep(1.5)
+    finally:
+        if sent:
+            await asyncio.sleep(6)
+            for i in range(0, len(sent), 100):
+                await client.delete_messages(bot, sent[i:i + 100], revoke=True)
+            ctx.log(f"🤖 نسخة عند البوت: {len(sent)} ملف (وحُذفت من المحادثة)")
+
+
+async def bot_cleanup(client, ctx):
+    """يحذف من محادثة الحساب مع بوتنا رسائل «lib:» القديمة (نسخ احتياطية سابقة). محادثة بوتنا فقط."""
+    bot = ctx.libcfg.get("bot")
+    if not bot or getattr(ctx, "_cleaned", False):
+        return
+    ctx._cleaned = True
+    try:
+        ids = [m.id async for m in client.iter_messages(bot, from_user="me", limit=400)
+               if getattr(m, "media", None) and (m.message or "").startswith("lib:")]
+        for i in range(0, len(ids), 100):
+            await client.delete_messages(bot, ids[i:i + 100], revoke=True)
+            await asyncio.sleep(1)
+        if ids:
+            ctx.log(f"🧹 حُذفت {len(ids)} رسالة نسخ قديمة من محادثة البوت")
+    except Exception as e:  # noqa
+        ctx.log(f"تنظيف محادثة البوت: {e}")
+
+
 async def lib_tasks(client, ctx):
     """مهام المكتبة كل تشغيل (بحدود الوقت): أرشفة القديم، نشر ما صار مجانياً، إزالة المحمي من العامة،
     نسخة عند البوت، الفهرس المثبّت، والاستعادة إلى قناة جديدة."""
@@ -696,15 +739,9 @@ async def lib_tasks(client, ctx):
                 if v in gone:
                     ctx.libmap[k] = "a0"
                     ctx.dirty = True
-        # 4) نسخة عند البوت (file_id) — نرسل الملف للبوت من الأرشيف
-        bot = ctx.libcfg.get("bot")
-        for r in t.get("botcopy", []):
-            if ctx.left() < 90 or not arch or not bot:
-                break
-            m = await media_of(arch, r["arch"])
-            if m:
-                await client.send_file(bot, m.media, caption=f"lib:{r['id']}")
-                await asyncio.sleep(1.5)
+        # 4) نسخة عند البوت (file_id) — يتولاها حساب مساعد إن وُجد، وإلا الرئيسي
+        if getattr(ctx, "botcopy_here", True):
+            await bot_copy(client, ctx, arch, t.get("botcopy", []))
         # 5) الفهرس: رسالة لكل اختصاص + فهرس رئيسي مثبّت
         idx, ids = t.get("index"), dict(t.get("idxIds") or {})
         if idx and lib_ent and ctx.left() > 60:
@@ -885,6 +922,10 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
             if c.lib is None:
                 c.log("⚠️ ليس مشرفاً في الأرشيف الخاص و/أو المكتبة العامة ← يقرأ الوظائف فقط بلا أرشفة")
         arch_ok = [a for a in accts if a[0].lib is not None] or [accts[0]]
+        # النسخ للبوت على حساب مساعد إن وُجد (حتى لا تظهر الملفات في محادثة حسابك الشخصي)
+        copier = next((c for c, _ in arch_ok if c is not pc), pc)
+        for c, _ in accts:
+            c.botcopy_here = c is copier
         # التوزيع
         work = {id(c): [] for c, _ in accts}
         for s in sources:
@@ -982,4 +1023,12 @@ async def acct_loop(ctx, client, sources, primary):
         await lib_extra(client, ctx)
     if primary and ctx.left() > 90 and ctx.lib is not None and not ctx.dead:
         await lib_tasks(client, ctx)
+    if not primary and ctx.botcopy_here and ctx.left() > 90 and not ctx.dead:
+        try:
+            t = ctx.api("/tg/libtodo")
+            await bot_copy(client, ctx, await _archive_entity(client, ctx), t.get("botcopy", []))
+        except Exception as e:  # noqa
+            ctx.log(f"نسخة البوت: {e}")
+    if not ctx.dead and ctx.libcfg.get("bot"):
+        await bot_cleanup(client, ctx)
     return added
