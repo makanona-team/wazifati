@@ -75,12 +75,14 @@ public class MainActivity extends Activity {
     private String quickGov = null;
     private boolean restOpen = false;   // 3.9: قسم «غير مصنّف» مطوي في آخر القائمة
     private String loggedQ = "";
-    private final Runnable qLog = () -> {
+    private final Runnable qLog = this::logQuery;
+
+    private void logQuery() {
         String q0 = query;
         if (q0.length() < 2 || q0.equals(loggedQ) || tenderMode) return;
         loggedQ = q0;
         Sync.ev(jo("k", "q", "q", q0, "n", adapter == null ? 0 : adapter.items.size()));
-    };
+    }
     private boolean useFilter = true, onlyNew = false, onlyShared = false;
     private int savedMode = 0;
     private boolean sortMatch = false;
