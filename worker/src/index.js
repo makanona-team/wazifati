@@ -66,6 +66,7 @@ const aliasHit = (text, al) => {
 const KEEP_DAYS = 60;
 const FIRST_DAYS = 30;
 const MAX_TEXT = 3500;
+const LEARN_EN = { admin: 'HR management', finance: 'accounting', logistics: 'supply chain logistics', meal: 'monitoring and evaluation', protection: 'case management protection', health: 'public health', wash: 'WASH water sanitation', livelihoods: 'agriculture', education: 'teaching', engineering: 'engineering', oil: 'petroleum engineering', it: 'programming', management: 'project management', media: 'journalism', legal: 'law', drivers: 'driving', sales: 'marketing', training: 'training' };
 // يزيل أنصاف الرموز التعبيرية المقطوعة (القص بـslice قد يشطر الرمز فيرفض تيليغرام النص: «must be encoded in UTF-8»)
 const wellFormed = (x) => typeof x !== 'string' ? x : (x.toWellFormed ? x.toWellFormed() : x.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')).replace(/\uFFFD/g, '');
 const tgJson = (body) => JSON.stringify(body, (k, v) => wellFormed(v));
@@ -193,7 +194,8 @@ export class Db {
     this.run(`CREATE TABLE IF NOT EXISTS bot_subs (tg_id TEXT PRIMARY KEY, name TEXT, uname TEXT, specs TEXT, govs TEXT, tenders INTEGER DEFAULT 0, mode TEXT DEFAULT 'instant',
       src TEXT, created INTEGER, upd INTEGER, upd_done INTEGER DEFAULT 0, active INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0, last_sent INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, digest_day TEXT)`);
     this.run(`CREATE TABLE IF NOT EXISTS bot_q (tg_id TEXT, job_id INTEGER, at INTEGER, PRIMARY KEY(tg_id, job_id))`);
-    for (const col of ['rights TEXT', 'doctype TEXT', 'publisher TEXT', 'arch INTEGER', 'bot_fid TEXT', 'pub_req INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
+    for (const col of ['rights TEXT', 'doctype TEXT', 'publisher TEXT', 'arch INTEGER', 'bot_fid TEXT', 'pub_req INTEGER DEFAULT 0', 'via TEXT']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_url ON learn(url)`);
     for (const col of ["purpose TEXT DEFAULT 'jobs'", 'learn_pct INTEGER DEFAULT 0', 'files INTEGER DEFAULT 0', 'ar_pct INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE disc ADD COLUMN ${col}`);
     this.run(`CREATE TABLE IF NOT EXISTS disc (handle TEXT PRIMARY KEY, title TEXT, subs INTEGER, via TEXT, score INTEGER, job_pct INTEGER, syr_pct INTEGER, new_pct INTEGER,
       per_week REAL, last_post INTEGER, state INTEGER DEFAULT 0, found INTEGER, decided INTEGER, by TEXT, source_id INTEGER, sample TEXT, kind TEXT)`);
@@ -362,6 +364,8 @@ export class Db {
         if (p === '/tg/channel/tick') return await this.chanTick(url.origin, false);
         if (p === '/tg/disc/config') return json(this.discConfig());
         if (p === '/tg/libclass') return this.libClass(b);
+        if (p === '/tg/libfiles') return this.libFiles(b);
+        if (p === '/tg/libsearch') return b && b.results ? this.libSearchDone(b) : this.libSearchCfg();
         if (p === '/tg/libtodo') return this.libTodo();
         if (p === '/tg/libdone') return this.libDone(b);
         if (p === '/tg/librestore') {
@@ -613,6 +617,17 @@ export class Db {
     if (/^\/start\s+apk/.test(text)) { await send('📲 هذا ملف تطبيق «وظيفتي» 👇', { reply_markup: this.botUserKb() }); const r = await this.apkSend(m.chat.id); if (r.ok) this.evAdd('bot_apk'); return; }
     const CMD = { '/stats': 's:1', '/week': 's:7', '/month': 's:30', '/funnel': 'f:7', '/channel': 'c', '/top': 'top:7', '/users': 'u', '/errors': 'e', '/sources': 'src', '/reader': 'rd', '/review': 'r:0', '/next': 'c:next', '/postnow': 'c:post', '/pause': 'c:off', '/resume': 'c:on', '/help': 'h', '/panel': 'p', '/admin': 'p' };
     if (ad && text && !text.startsWith('/') && text !== '🛠 لوحة التحكم') {
+      const qw = this.one(`SELECT v FROM meta WHERE k=?`, 'libq_wait_' + m.from.id);
+      if (qw && Date.now() - +qw.v < 15 * 60e3) {
+        this.run(`DELETE FROM meta WHERE k=?`, 'libq_wait_' + m.from.id);
+        const qs = text.split(/[\n،,]+/).map(x => x.trim()).filter(x => x.length >= 2).slice(0, 5);
+        if (!qs.length) return send('❌ الكلمة قصيرة جداً. أعد المحاولة من «📚 مكتبة الملفات» ← «🔎 ابحث عن ملفات».');
+        const Q = this.libQueue();
+        for (const q of qs) if (!Q.some(x => x.q === q)) Q.push({ q: q.slice(0, 60), chat: m.chat.id, at: Date.now() });
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_q',?)`, JSON.stringify(Q.slice(-15)));
+        const st = await this.ghDispatch('scrape.yml');
+        return send(`🔎 سأبحث عن: ${qs.map(x => '«' + x + '»').join('، ')}\n${st === 'started' ? 'بدأت جولة الآن، والنتيجة تصلك هنا خلال ربع ساعة تقريباً.' : 'سيبحث الحساب في الجولة القادمة (خلال ساعة)، والنتيجة تصلك هنا.'}`);
+      }
       const lw = this.one(`SELECT v FROM meta WHERE k=?`, 'lib_wait_' + m.from.id);
       if (lw && Date.now() - +lw.v < 15 * 60e3) {
         const un = (text.match(/@?([A-Za-z][A-Za-z0-9_]{4,31})/) || [])[1];
@@ -825,9 +840,9 @@ export class Db {
     } else if (k === 'lb') {
       const st = this.libStats(), cfg = this.libCfg();
       const rs = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
-      text = `📚 مكتبة الملفات\n\nالمجموع: ${st.total}\n✅ مجانية: ${st.free} (منشورة في @${cfg.lib}: ${st.pub})\n⚠️ محمية: ${st.prot}\n❔ غير معروفة: ${st.unk}\n🗄 في أرشيفك الخاص: ${st.arch}\n🤖 نسخة عند البوت: ${st.bot}${rs ? `\n\n♻️ استعادة جارية إلى @${rs.to}` : ''}\n\nالمجانية فقط تُنشر في المكتبة العامة. المحمية وغير المعروفة في أرشيفك فقط.`;
+      text = `📚 مكتبة الملفات\n\nالمجموع: ${st.total}\n✅ مجانية: ${st.free} (منشورة في @${cfg.lib}: ${st.pub})\n⚠️ محمية: ${st.prot}\n❔ غير معروفة: ${st.unk}\n🗄 في أرشيفك الخاص: ${st.arch}\n🤖 نسخة عند البوت: ${st.bot}\n\nمن أين جاءت:\n🎓 قنوات التعلّم: ${st.chan} (أسبوع: +${this.evSum('lib_chan', 7)})\n🔎 البحث عن الملفات: ${st.srch} (أسبوع: +${this.evSum('lib_srch_new', 7)} من ${this.evSum('lib_srch_q', 7)} بحث)${(() => { const q = this.libQueue(); return q.length ? `\n⏳ بحث بانتظار الجولة: ${q.map(x => '«' + x.q + '»').join('، ')}` : ''; })()}${rs ? `\n\n♻️ استعادة جارية إلى @${rs.to}` : ''}\n\nالمجانية فقط تُنشر في المكتبة العامة. المحمية وغير المعروفة في أرشيفك فقط.`;
       kb = [[{ text: `❔ غير معروفة (${st.unk})`, callback_data: 'lq:unk:0' }, { text: `⚠️ محمية (${st.prot})`, callback_data: 'lq:prot:0' }], [{ text: `✅ مجانية (${st.free})`, callback_data: 'lq:free:0' }],
-        [{ text: '♻️ استعادة المكتبة إلى قناة جديدة', callback_data: 'lr' }], [{ text: '🔄 تحديث', callback_data: 'lb' }], back];
+        [{ text: '🔎 ابحث عن ملفات', callback_data: 'lsq' }], [{ text: '♻️ استعادة المكتبة إلى قناة جديدة', callback_data: 'lr' }], [{ text: '🔄 تحديث', callback_data: 'lb' }], back];
     } else if (k === 'lq') {
       const rt = ['unk', 'prot', 'free'].includes(arg) ? arg : 'unk', page = Math.max(0, +v.split(':')[2] || 0);
       const rows = this.q(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, provider FROM learn WHERE ftype IS NOT NULL AND rights=? AND hidden=0 ORDER BY id DESC LIMIT 9 OFFSET ?`, rt, page * 8);
@@ -842,6 +857,11 @@ export class Db {
         await this.tgApi('sendMessage', { chat_id: chat, text: this.libCaption(r).replace(/<[^>]+>/g, '') + (r.provider ? `\n📡 ${r.provider}` : ''), reply_markup: { inline_keyboard: bk } });
       }
       return;
+    } else if (k === 'lsq') {
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'libq_wait_' + (tgId || chat), String(Date.now()));
+      const kw = this.libKw();
+      text = `🔎 البحث عن ملفات\n\nأرسل الآن ما تبحث عنه، مثل:\n• API 650\n• صيانة المضخات pdf\n• دليل الحماية\n\nيبحث حساب القراءة في القنوات العامة عن ملفات PDF وWord وPowerPoint وExcel، فيصنّفها ويؤرشفها وينشر المجاني منها، ثم يرسل لك النتيجة هنا.\n\nإلى جانب ذلك يبحث تلقائياً كل ساعة بـ${kw.length} كلمة مأخوذة من الاختصاصات، بالتناوب.`;
+      kb = [[{ text: 'إلغاء', callback_data: 'lb' }]];
     } else if (k === 'lr') {
       if (arg === 'go') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lib_wait_' + (tgId || chat), String(Date.now())); text = '✍️ أرسل الآن معرّف القناة العامة الجديدة (مثل @wazifati_lib2) بعد أن تجعل حساب القراءة مشرفاً فيها بصلاحية النشر.'; kb = [[{ text: 'إلغاء', callback_data: 'lb' }]]; }
       else { text = '♻️ استعادة المكتبة\n\nاستخدمها فقط إن حُظرت المكتبة العامة:\n1) أنشئ قناة عامة جديدة.\n2) اجعل حساب القراءة مشرفاً فيها بصلاحية النشر.\n3) اضغط «متابعة» وأرسل معرّفها.\n\nيعيد الحساب نشر كل الملفات المجانية من أرشيفك إليها على دفعات، وتتحدّث روابطها في التطبيق تلقائياً.'; kb = [[{ text: 'متابعة', callback_data: 'lr:go' }], [{ text: '📚 المكتبة', callback_data: 'lb' }]]; }
@@ -2287,6 +2307,7 @@ export class Db {
       prot: n(`SELECT COUNT(*) n FROM learn WHERE ftype IS NOT NULL AND rights='prot'`), unk: n(`SELECT COUNT(*) n FROM learn WHERE ftype IS NOT NULL AND rights='unk'`),
       arch: n(`SELECT COUNT(*) n FROM learn WHERE arch>0`), pub: n(`SELECT COUNT(*) n FROM learn WHERE link LIKE ?`, `https://t.me/${this.libCfg().lib}/%`),
       bot: n(`SELECT COUNT(*) n FROM learn WHERE bot_fid IS NOT NULL`),
+      chan: n(`SELECT COUNT(*) n FROM learn WHERE via='chan'`), srch: n(`SELECT COUNT(*) n FROM learn WHERE via='search'`),
     };
   }
 
@@ -2311,7 +2332,7 @@ export class Db {
   }
 
   discKwLearn() {
-    const EN = { admin: 'HR management', finance: 'accounting', logistics: 'supply chain logistics', meal: 'monitoring and evaluation MEAL', protection: 'case management protection', health: 'public health nutrition', wash: 'WASH water sanitation', livelihoods: 'agriculture livelihoods', education: 'teaching education', engineering: 'civil engineering', oil: 'petroleum engineering', it: 'programming', management: 'project management', media: 'translation journalism', legal: 'law', drivers: 'driving safety', sales: 'marketing sales', training: 'free courses' };
+    const EN = LEARN_EN || { admin: 'HR management', finance: 'accounting', logistics: 'supply chain logistics', meal: 'monitoring and evaluation MEAL', protection: 'case management protection', health: 'public health nutrition', wash: 'WASH water sanitation', livelihoods: 'agriculture livelihoods', education: 'teaching education', engineering: 'civil engineering', oil: 'petroleum engineering', it: 'programming', management: 'project management', media: 'translation journalism', legal: 'law', drivers: 'driving safety', sales: 'marketing sales', training: 'free courses' };
     const d = [];
     for (const s of SPECS) { const a = String(s.name).split(/\s+و|،/)[0].trim(); d.push(`دورات ${a}`, `كتب ${a}`); if (EN[s.id]) d.push(`${EN[s.id]} courses`, `${EN[s.id]} books pdf`); }
     d.push('دورات مجانية', 'منح تدريبية', 'free courses certificate');
@@ -2429,6 +2450,93 @@ export class Db {
   }
 
   /** بحث فوري: يشغّل عملية GitHub إن وُجد GH_TOKEN، وإلا يُسجَّل الطلب لجولة حساب القراءة التالية */
+  async ghDispatch(file) {
+    if (!this.env.GH_TOKEN) return 'queued';
+    const r = await fetch(`https://api.github.com/repos/makanona-team/wazifati/actions/workflows/${file}/dispatches`, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + this.env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'wazifati-worker', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ref: 'main' }) }).catch(() => null);
+    return r && r.status === 204 ? 'started' : 'queued';
+  }
+
+  // ===== 3.7: ملفات قنوات التعلّم + البحث عن الملفات =====
+  libQueue() { try { const q = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_q'`) || {}).v || '[]'); return Array.isArray(q) ? q : []; } catch (_) { return []; } }
+
+  libKw() {
+    const d = [];
+    for (const s of SPECS) {
+      const a = String(s.name).split(/\s+و|،/)[0].trim();
+      d.push(`كتاب ${a}`, `دليل ${a}`);
+      if (LEARN_EN[s.id]) d.push(`${LEARN_EN[s.id]} pdf`, `${LEARN_EN[s.id]} handbook`);
+    }
+    try { const k = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_kw'`) || {}).v || 'null'); if (Array.isArray(k) && k.length) return k; } catch (_) { /* */ }
+    return d;
+  }
+
+  /** ما يبحث عنه حساب القراءة في هذه الجولة: طلبات الأدمن + 3 كلمات تلقائية بالتناوب */
+  libSearchCfg() {
+    const kw = this.libKw(), i = +((this.one(`SELECT v FROM meta WHERE k='lib_kw_i'`) || {}).v || 0) % Math.max(1, kw.length);
+    const auto = [0, 1, 2].map(j => kw[(i + j) % kw.length]).filter(Boolean);
+    return json({ manual: this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto });
+  }
+
+  async libSearchDone(b) {
+    const res = (b.results || []).slice(0, 30);
+    let Q = this.libQueue(), autoN = 0;
+    const esc = x => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    for (const r of res) {
+      if (r.err === 'flood') continue;   // يُعاد في الجولة القادمة
+      this.evAdd('lib_srch_q');
+      if (r.chat) {
+        Q = Q.filter(x => x.q !== r.q);
+        const R = { free: '✅', prot: '⚠️', unk: '❔' };
+        const lines = (r.items || []).map(x => `${R[x.r] || '❔'} <a href="${esc(x.l)}">${esc(String(x.t).slice(0, 70))}</a>`);
+        const txt = `🔎 نتيجة البحث «${esc(r.q)}»\n\nوُجد ${r.found || 0} ملف في القنوات العامة\n🆕 جديد أُضيف لأرشيفك: ${r.new || 0}\n✅ مجاني نُشر في المكتبة: ${r.free || 0}` +
+          (r.found && !r.new ? '\n\nكل ما وُجد موجود عندك مسبقاً، أو قنواته تمنع النسخ.' : '') + (r.err ? `\n\n⚠️ ${esc(r.err)}` : '') + (lines.length ? '\n\n' + lines.join('\n') : '');
+        this.ctx.waitUntil(this.tgApi('sendMessage', { chat_id: r.chat, text: txt.slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: '🔎 بحث آخر', callback_data: 'lsq' }, { text: '📚 المكتبة', callback_data: 'lb' }]] } }));
+      } else autoN++;
+    }
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_q',?)`, JSON.stringify(Q));
+    if (autoN) {
+      const i = +((this.one(`SELECT v FROM meta WHERE k='lib_kw_i'`) || {}).v || 0);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_kw_i',?)`, String(i + autoN));
+    }
+    return json({ ok: true });
+  }
+
+  /** تسجيل ملفات قنوات التعلّم ونتائج البحث بعد أرشفتها (تظهر في قسم «تعلّم» ومكتبة البوت) */
+  libFiles(b) {
+    const cfg = this.libCfg(), now = Date.now();
+    let nChan = 0, nSrch = 0;
+    for (const it of (b.items || []).slice(0, 80)) {
+      const name = String(it.name || '').trim();
+      if (!name) continue;
+      const title = String(it.title || name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_\-.]+/g, ' ')).replace(/\s{2,}/g, ' ').trim().slice(0, 120) || name;
+      const size = String(it.size || '').slice(0, 20), url = String(it.url || '').slice(0, 300);
+      const k1 = 'F:' + size + nrm(title).replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 60);
+      const prov = String(it.srcName || '').slice(0, 60), cap = String(it.caption || '').slice(0, 1500);
+      const via = it.via === 'search' ? 'search' : 'chan';
+      const link = it.libmsg ? `https://t.me/${cfg.lib}/${+it.libmsg}` : url;
+      let row = this.one(`SELECT id FROM learn WHERE url=? OR k1=?`, url, k1);
+      if (!row) {
+        const tg = this.learnTags(title, '', prov, cap);
+        this.run(`INSERT INTO learn(k1,url,link,title,provider,lang,free,cert,deadline,skills,text,posted,created,src,ftype,fsize,howto,specs,hay,via) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          k1, url, link, title, prov, String(it.lang || '').startsWith('en') ? 'en' : 'ar', it.rights === 'free' ? 1 : 0, 0, '', '', (cap || name).slice(0, 1500), +it.date || now, now, prov,
+          (name.split('.').pop() || 'file').toLowerCase().slice(0, 8), size, it.q ? `بحث: ${String(it.q).slice(0, 60)}` : null, it.specs || tg.specs, tg.hay, via);
+        row = this.one(`SELECT id FROM learn WHERE k1=? ORDER BY id DESC`, k1);
+        if (via === 'search') nSrch++; else nChan++;
+      }
+      if (!row) continue;
+      this.run(`UPDATE learn SET rights=?, doctype=?, publisher=?, arch=COALESCE(?, arch), via=COALESCE(via, ?), link=CASE WHEN ? THEN ? ELSE link END,
+        specs=CASE WHEN specs IS NULL OR specs='' THEN ? ELSE specs END WHERE id=?`,
+        String(it.rights || 'unk').slice(0, 5), String(it.doctype || '').slice(0, 10), String(it.publisher || '').slice(0, 40), +it.arch || null, via,
+        it.libmsg ? 1 : 0, link, it.specs || '', row.id);
+    }
+    if (nChan) this.evAdd('lib_chan', '', nChan);
+    if (nSrch) this.evAdd('lib_srch_new', '', nSrch);
+    if (nChan || nSrch) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_idx_dirty','1')`);
+    return json({ ok: true, chan: nChan, search: nSrch });
+  }
+
   async discRequest() {
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('disc_req',?)`, String(Date.now()));
     this.evAdd('disc_run');
@@ -2929,7 +3037,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     const bs = this.subStats(days);
     return [`📈 الوصول — ${per}`,
       `🎯 مشتركو البوت: ${bs.total} (جدد ${bs.fresh}) • وصلتهم فرصة مطابقة هذا الأسبوع: ${bs.reached} • رسائل فرص: ${bs.delivered}`,
-      (() => { const L = this.libStats(); return L.total ? `📚 المكتبة: ${L.total} ملف • ✅ مجاني ${L.free} (منشور ${L.pub}) • ⚠️ محمي ${L.prot} • ❔ غير معروف ${L.unk} • 🗄 مؤرشف ${L.arch} • 🤖 عند البوت ${L.bot} • 📥 أُرسل للمشتركين ${this.evSum('lib_send', days)}` : ''; })(),
+      (() => { const L = this.libStats(); return L.total ? `📚 المكتبة: ${L.total} ملف • ✅ مجاني ${L.free} (منشور ${L.pub}) • ⚠️ محمي ${L.prot} • ❔ غير معروف ${L.unk} • 🗄 مؤرشف ${L.arch} • 🤖 عند البوت ${L.bot} • 🎓 من قنوات التعلّم ${L.chan} • 🔎 من البحث ${L.srch} (جديد في الفترة: ${this.evSum('lib_chan', days)} + ${this.evSum('lib_srch_new', days)}، استعلامات ${this.evSum('lib_srch_q', days)}) • 📥 أُرسل للمشتركين ${this.evSum('lib_send', days)}` : ''; })(),
       (() => { const f = this.evSum('disc_found', days), a = this.evSum('disc_added', days), ig = this.evSum('disc_ignored', days); const got = this.q(`SELECT d.title, (SELECT COUNT(*) FROM jobs j JOIN sources s ON s.id=d.source_id WHERE j.src=s.name AND j.created>?) n FROM disc d WHERE d.state=1 ORDER BY n DESC LIMIT 3`, since); return (f || a || ig || got.length) ? `📡 اكتشاف القنوات: فُحصت ${f} • أُضيفت ${a} • تُجوهلت ${ig}${got.length ? ' • الأكثر جلباً: ' + got.map(g => `${g.title} (${g.n})`).join('، ') : ''}` : ''; })(),
       `⬇ صفحة التحميل: ${page} زيارة${page ? ' (' + by('dl_page') + ')' : ''}`,
       `📦 تحميلات: ${apk}${apk ? ' (' + by('apk') + ')' : ''} • 🤖 ملفات من البوت: ${botf}`,

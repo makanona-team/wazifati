@@ -306,10 +306,12 @@ def main():
         time.sleep(1)
     if deferred and fast:
         deferred = []   # حساب القراءة في الجلب الساعي فقط (حتى لا يحظره تيليغرام)
-    if deferred:
+    # 3.7: قنوات التعلّم ← حساب القراءة يؤرشف ملفاتها (ويبحث عن ملفات جديدة) في الجلب الساعي
+    learn_chans = [] if fast else [s for s in sources if s.get("purpose") == "learn" and s.get("kind") in ("tg", "tgc", "tgp")]
+    if deferred or not fast:
         try:
             import tgu
-            added_all += tgu.main(deferred, api, send, log)
+            added_all += tgu.main(deferred, api, send, log, learn_chans)
         except ImportError as e:
             log(f"⏸ مكتبة telethon غير مثبتة: {e}")
         except Exception as e:  # noqa
