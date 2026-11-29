@@ -15,9 +15,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  scrape:
+  gate:
     # مؤقت: إيقاف الجلب السريع حتى تصفير حد القراءة اليومي في Cloudflare (2026-11-30 00:00 UTC)، ثم يعود تلقائياً
-    if: ${{ github.event_name == 'workflow_dispatch' || github.run_started_at >= '2026-11-30T00:05:00Z' }}
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.t.outputs.go }}
+    steps:
+      - id: t
+        run: |
+          if [ "$(date -u +%Y%m%d%H%M)" -ge 202611300005 ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "go=1" >> "$GITHUB_OUTPUT"; else echo "go=0" >> "$GITHUB_OUTPUT"; echo "⏸ متوقف مؤقتاً حتى تصفير حد القراءة"; fi
+  scrape:
+    needs: gate
+    if: needs.gate.outputs.go == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
