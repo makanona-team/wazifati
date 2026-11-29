@@ -438,7 +438,7 @@ async def to_library(client, ctx, bot, posts):
 
 
 # ---------- 3.7: ملفات قنوات التعلّم + البحث عن الملفات ----------
-FILES_PER_RUN = 40      # أقصى ملفات جديدة تؤرشف في التشغيل (قنوات + بحث)
+FILES_PER_RUN = 25      # أقصى ملفات جديدة تؤرشف في التشغيل (قنوات + بحث)
 SEARCH_PER_RUN = 3      # استعلامات بحث في التشغيل (تيليغرام يحدّ سرعة البحث العام)
 
 
@@ -538,6 +538,17 @@ async def learn_files(client, ctx, chans):
     return total
 
 
+async def lib_extra(client, ctx):
+    if ctx.lib is None:
+        return
+    for fn, args, need, label in ((lib_search, (), 150, "بحث الملفات"), (learn_files, (getattr(ctx, "learn", []),), 150, "ملفات قنوات التعلّم")):
+        if ctx.left() > need:
+            try:
+                await fn(client, ctx, *args)
+            except Exception as e:  # noqa
+                ctx.log(f"{label}: {e}")
+
+
 async def lib_search(client, ctx):
     """(ب) بحث عام في تيليغرام عن ملفات بالكلمات: طلبات الأدمن من البوت أولاً ثم كلمات الاختصاصات بالتناوب.
     فقط منشورات القنوات العامة (لا مجموعات ولا محادثات شخصية)."""
@@ -571,7 +582,7 @@ async def lib_search(client, ctx):
                 res["found"] += 1
                 if p["_key"] not in seen and p["_key"] not in {x["_key"] for x, _ in pairs}:
                     pairs.append((p, m))
-            pairs = pairs[:25 if j.get("manual") else 12]
+            pairs = pairs[:25 if j.get("manual") else 8]
             done = []
             for i in range(0, len(pairs), 5):   # دفعات صغيرة: ملف قناة يمنع النسخ لا يوقف البقية
                 try:
@@ -795,7 +806,11 @@ async def run(ctx, sources, api_id, api_hash, sess):
         except Exception as e:  # noqa
             ctx.log(f"تعذّر جلب مشاهدات القناة: {e}")
         # المجموعات والقنوات أولاً (سريعة)، ثم فهرسة البوتات الطويلة في ما تبقى من الوقت
+        did_extra = False
         for s in sorted(sources, key=lambda x: x["kind"] == "tgbot"):
+            if s["kind"] == "tgbot" and not did_extra:   # 3.7: الملفات والبحث قبل البوتات الطويلة (تكمل البوتات لاحقاً)
+                did_extra = True
+                await lib_extra(client, ctx)
             if ctx.left() < 60:
                 ctx.log("⏱ انتهى وقت حساب القراءة لهذا التشغيل؛ الباقي في التشغيل القادم")
                 break
@@ -826,16 +841,8 @@ async def run(ctx, sources, api_id, api_hash, sess):
                 ctx.api("/report", {"id": sid, "ok": False, "err": msg})
                 ctx.log(f"❌ {name}: {msg}")
             await asyncio.sleep(3)
-        if ctx.lib is not None and ctx.left() > 150:
-            try:
-                await learn_files(client, ctx, getattr(ctx, "learn", []))
-            except Exception as e:  # noqa
-                ctx.log(f"ملفات قنوات التعلّم: {e}")
-        if ctx.lib is not None and ctx.left() > 120:
-            try:
-                await lib_search(client, ctx)
-            except Exception as e:  # noqa
-                ctx.log(f"بحث الملفات: {e}")
+        if not did_extra:
+            await lib_extra(client, ctx)
         if ctx.left() > 90 and ctx.lib is not None:
             await lib_tasks(client, ctx)
     finally:
