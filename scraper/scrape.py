@@ -255,8 +255,18 @@ def main():
     if not API or not KEY:
         print("WZ_API / WZ_KEY غير مضبوطين", file=sys.stderr)
         sys.exit(1)
-    sources = api("/sources").get("sources", [])
     fast = os.environ.get("WZ_FAST") == "1"   # الجلب السريع كل 10 دقائق: القنوات العامة والمواقع فقط
+    try:   # 3.9.4: حماية القراءات من البوت (اقتصادي / تجميد / إيقاف الجلب السريع)
+        rq = api("/tg/rq")
+        if fast and not rq.get("fast", True):
+            log("⏸ الجلب السريع متوقف من «🧯 القراءات» في البوت")
+            return
+        if not rq.get("scrape", True):
+            log("🧊 الجلب مجمّد مؤقتاً من «🧯 القراءات» في البوت")
+            return
+    except Exception as e:  # noqa
+        log(f"تعذّر قراءة وضع الحماية: {e}")
+    sources = api("/sources").get("sources", [])
     log(f"المصادر المفعّلة: {len(sources)}" + (" (جلب سريع)" if fast else ""))
     added_all = 0
     deferred = []   # مصادر تحتاج حساب القراءة الخاص (مجموعات، قنوات خاصة، بوتات)

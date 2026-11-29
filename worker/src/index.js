@@ -156,9 +156,11 @@ export class Db {
     ctx.blockConcurrencyWhile(async () => this.init());
   }
 
-  q(query, ...b) { return this.sql.exec(query, ...b).toArray(); }
+  // 3.9.4: عدّاد القراءات (Cloudflare يحسب الصفوف المقروءة؛ الحد المجاني 5 ملايين يومياً للحساب)
+  rr(c) { const n = (c && c.rowsRead) || 0; if (n) { this._rmap = this._rmap || {}; const t = this._tag || 'other'; this._rmap[t] = (this._rmap[t] || 0) + n; } }
+  q(query, ...b) { const c = this.sql.exec(query, ...b); const r = c.toArray(); this.rr(c); return r; }
   one(query, ...b) { return this.q(query, ...b)[0]; }
-  run(query, ...b) { this.sql.exec(query, ...b); }
+  run(query, ...b) { const c = this.sql.exec(query, ...b); this.rr(c); }
   tryRun(query) { try { this.sql.exec(query); } catch (e) { /* العمود موجود */ } }
 
   init() {
@@ -359,6 +361,73 @@ export class Db {
   async fetch(req) {
     const url = new URL(req.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
+    this._tag = this.readTag(p);
+    try {
+      return await this.fetch0(req, url, p);
+    } finally { try { await this.readsFlush(); } catch (_) { /* */ } }
+  }
+
+  readTag(p) {
+    if (p === '/tg/webhook') return 'bot';
+    if (p === '/ingest' || p === '/report' || p === '/sources') return 'scrape';
+    if (/^\/tg\/(lib|libtodo|libdone|libclass|libfiles|libsearch|librestore)/.test(p)) return 'library';
+    if (/channel|chanviews/.test(p)) return 'channel';
+    if (p.startsWith('/tg/')) return 'reader';
+    if (p.startsWith('/admin')) return 'admin';
+    if (/^\/(j|go|download|dl|apk)(\/|$)/.test(p) || p === '/') return 'web';
+    return 'app';
+  }
+
+  // ===== 3.9.4: مراقبة القراءات + الحماية =====
+  rqCfg() {
+    if (!this._rq || Date.now() - this._rq.at > 30e3) {
+      let v = {}; try { v = JSON.parse((this.one(`SELECT v FROM meta WHERE k='rq'`) || {}).v || '{}'); } catch (_) { /* */ }
+      this._rq = { at: Date.now(), v: { mode: 'normal', fastOff: 0, freezeUntil: 0, auto: 1, ecoUntil: 0, ...v } };
+    }
+    const v = this._rq.v, now = Date.now();
+    return { ...v, eco: v.mode === 'eco' || v.ecoUntil > now, frozen: v.freezeUntil > now };
+  }
+  rqSet(patch) {
+    const cur = this.rqCfg(); const v = { mode: cur.mode, fastOff: cur.fastOff, freezeUntil: cur.freezeUntil, auto: cur.auto, ecoUntil: cur.ecoUntil, ...patch };
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('rq',?)`, JSON.stringify(v)); this._rq = null;
+  }
+  utcDay() { return new Date().toISOString().slice(0, 10); }
+  utcResetIn() { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d.getTime(); }
+  readsToday() {
+    if (!this._rday || this._rday.d !== this.utcDay()) {
+      let v = {}; try { v = JSON.parse((this.one(`SELECT v FROM meta WHERE k='rr_utc'`) || {}).v || '{}'); } catch (_) { /* */ }
+      this._rday = v.d === this.utcDay() ? v : { d: this.utcDay(), n: 0, w: 0 };
+    }
+    return this._rday;
+  }
+  async readsFlush(force) {
+    if (!this._rmap) return;
+    const now = Date.now();
+    if (!force && now - (this._rfAt || 0) < 60e3) return;
+    this._rfAt = now;
+    const m = this._rmap; this._rmap = null;
+    const tot = Object.values(m).reduce((a, b) => a + b, 0);
+    if (!tot) return;
+    const prevTag = this._tag; this._tag = 'meter';
+    for (const [t, n] of Object.entries(m)) this.evAdd('rr', t, n);
+    const rd = this.readsToday(); rd.n += tot;
+    const LIM = 5e6, pct = Math.round(100 * rd.n / LIM);
+    const cfg = this.rqCfg();
+    // تحذير عند 50% و75% و90%؛ والحماية التلقائية عند 80% حتى منتصف الليل UTC
+    const lvl = pct >= 90 ? 3 : pct >= 75 ? 2 : pct >= 50 ? 1 : 0;
+    if (lvl > (rd.w || 0)) {
+      rd.w = lvl;
+      let auto = '';
+      if (pct >= 80 && cfg.auto && !cfg.eco) { this.rqSet({ ecoUntil: this.utcResetIn() }); auto = '\n\n🟡 فعّلت «الوضع الاقتصادي» تلقائياً حتى 3:00 فجراً (تصفير العداد).'; }
+      const top = Object.entries(this.evBy('rr', 1).reduce((o, x) => (o[x.v] = x.n, o), {})).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([t, n]) => `${this.readTagName(t)} ${Math.round(100 * n / Math.max(1, rd.n))}%`).join(' • ');
+      this.ctx.waitUntil(this.notifyAdmins(`${lvl === 3 ? '🔴' : lvl === 2 ? '🟠' : '🟡'} القراءات اليوم ${pct}% من الحد المجاني (${(rd.n / 1e6).toFixed(2)} مليون من 5)\n${top}${auto}\n\nالتحكم: 🛠 لوحة التحكم ← 🧯 القراءات`));
+    }
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('rr_utc',?)`, JSON.stringify(rd));
+    this._tag = prevTag;
+  }
+  readTagName(t) { return { bot: '🤖 البوت', scrape: '📥 الجلب', library: '📚 المكتبة', channel: '📣 القناة', reader: '👥 حسابات القراءة', admin: '🛠 الإدارة', web: '🌐 صفحات الويب', app: '📱 التطبيق', alarm: '⏰ المنبّه', meter: '📊 العدّاد', cleanup: '🧹 التنظيف', other: 'أخرى' }[t] || t; }
+
+  async fetch0(req, url, p) {
     try {
       const b = req.method === 'POST' ? await body(req) : {};
       // ----- عامة / للجالب -----
@@ -388,6 +457,7 @@ export class Db {
         if (p === '/tg/secret') { this.run(`INSERT OR REPLACE INTO tg_secret(k,v,at) VALUES(?,?,?)`, String(b.k || 'session'), String(b.v || ''), Date.now()); return json({ ok: true }); }
         if (p === '/tg/status') return this.tgStatus(b);
         if (p === '/tg/rdr/pool') return this.rdrPool();
+        if (p === '/tg/rq') { const c = this.rqCfg(); return json({ fast: !(c.fastOff || c.eco || c.frozen), scrape: !c.frozen, eco: c.eco, frozen: c.frozen }); }
         if (p === '/tg/rdr/report') return this.rdrReport(b);
         if (p === '/tg/rdr/login' && req.method === 'GET') return this.rdrLoginGet(url.searchParams.get('k') || '');
         if (p === '/tg/rdr/login') return this.rdrLoginStep(b);
@@ -827,6 +897,33 @@ export class Db {
         for (let i = 0; i < kw.length; i += 2) rows.push(kw.slice(i, i + 2).map((x, j) => ({ text: '✕ ' + x, callback_data: `dk:x${i + j}` })));
         kb = [[{ text: '➕ أضف كلمة', callback_data: 'dk:add' }], ...rows.slice(0, 30), [{ text: '📡 المصادر', callback_data: 'src' }]];
       }
+    } else if (k === 'rq') {
+      const now = Date.now(), H = 3600e3;
+      if (ad.owner) {
+        if (arg === 'n') this.rqSet({ mode: 'normal', ecoUntil: 0 });
+        if (arg === 'e') this.rqSet({ mode: 'eco' });
+        if (arg === 'f') this.rqSet({ fastOff: this.rqCfg().fastOff ? 0 : 1 });
+        if (arg === 'z') this.rqSet({ freezeUntil: now + (+v.split(':')[2] || 1) * H });
+        if (arg === 'u') this.rqSet({ freezeUntil: 0 });
+        if (arg === 'a') this.rqSet({ auto: this.rqCfg().auto ? 0 : 1 });
+      }
+      await this.readsFlush(true);
+      const c = this.rqCfg(), rd = this.readsToday(), pct = Math.round(100 * rd.n / 5e6);
+      const by = this.evBy('rr', 1), tot = by.reduce((a, x) => a + x.n, 0) || 1;
+      const days = this.q(`SELECT day, SUM(n) n FROM ev WHERE k='rr' AND day>? GROUP BY day ORDER BY day DESC`, this.dayDm(7));
+      const hm = t => new Date(t + 3 * H).toISOString().slice(11, 16);
+      const bar = '▰'.repeat(Math.min(10, Math.round(pct / 10))) + '▱'.repeat(Math.max(0, 10 - Math.round(pct / 10)));
+      text = `🧯 القراءات (حد Cloudflare المجاني: 5 ملايين صف يومياً، يُصفَّر 3:00 فجراً)\n\nاليوم: ${(rd.n / 1e6).toFixed(2)} مليون (${pct}%)\n${bar}\n\nحسب الجزء (اليوم):\n` +
+        (by.map(x => `• ${this.readTagName(x.v)}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'} (${Math.round(100 * x.n / tot)}%)`).join('\n') || 'لا قراءات مسجّلة بعد.') +
+        (days.length > 1 ? '\n\nآخر الأيام:\n' + days.map(d => `• ${d.day.slice(5)}: ${(d.n / 1e6).toFixed(2)} م`).join('\n') : '') +
+        `\n\nالوضع: ${c.frozen ? `🧊 مجمّد حتى ${hm(c.freezeUntil)}` : c.eco ? '🟡 اقتصادي' + (c.mode !== 'eco' && c.ecoUntil > now ? ' (تلقائي حتى 3:00)' : '') : '🟢 عادي'}\nالجلب السريع (كل 10 دقائق): ${c.fastOff || c.eco || c.frozen ? '⏸ متوقف' : '▶️ يعمل'}\nالحماية التلقائية عند 80%: ${c.auto ? '✅ مفعّلة' : '⬜ معطّلة'}\n\n` +
+        `🟡 الاقتصادي: يوقف الجلب السريع والبحث التلقائي عن الملفات، والنشر في القناة كل 10 دقائق بدل 3، ومهام المكتبة كل 8 ساعات.\n🧊 التجميد: يوقف الجلب ومهام المكتبة والنشر في القناة كلياً للمدة المختارة؛ التطبيق والبوت يبقيان يعملان.\n\nتحذير تلقائي يصلك عند 50% و75% و90%.`;
+      kb = ad.owner ? [[{ text: (c.eco ? '' : '• ') + '🟢 عادي', callback_data: 'rq:n' }, { text: (c.mode === 'eco' ? '• ' : '') + '🟡 اقتصادي', callback_data: 'rq:e' }],
+        [{ text: c.fastOff ? '▶️ شغّل الجلب السريع' : '⏸ أوقف الجلب السريع', callback_data: 'rq:f' }],
+        [{ text: '🧊 تجميد ساعة', callback_data: 'rq:z:1' }, { text: '3 ساعات', callback_data: 'rq:z:3' }, { text: '6 ساعات', callback_data: 'rq:z:6' }],
+        ...(c.frozen ? [[{ text: '❄️ إلغاء التجميد', callback_data: 'rq:u' }]] : []),
+        [{ text: c.auto ? '🤖 أوقف الحماية التلقائية' : '🤖 فعّل الحماية التلقائية', callback_data: 'rq:a' }],
+        [{ text: '🔄 تحديث', callback_data: 'rq' }], back] : [[{ text: '🔄 تحديث', callback_data: 'rq' }], back];
     } else if (k === 'qs') {
       const by = e => this.evBy(e, days);
       const tot = this.evSum('q', days), srcs = Object.fromEntries(by('q_src').map(x => [x.v, x.n]));
@@ -1009,7 +1106,7 @@ export class Db {
         [{ text: '🔔 اشتراكي بالفرص', callback_data: 'u:edit' }, { text: '🤖 مشتركو البوت', callback_data: 'bs' }],
         [{ text: '📚 مكتبة الملفات', callback_data: 'lb' }, { text: '🛡 فلتر المحتوى', callback_data: 'mf' }],
         [{ text: '🔍 ماذا يبحثون', callback_data: 'qs:7' }, { text: '📨 التقديم', callback_data: 'ap:7' }],
-        [{ text: '🏚 أسوأ المصادر', callback_data: 'ws' }],
+        [{ text: '🏚 أسوأ المصادر', callback_data: 'ws' }, { text: '🧯 القراءات', callback_data: 'rq' }],
         [{ text: muted ? '🔔 تشغيل التنبيهات' : '🔕 إيقاف التنبيهات', callback_data: 'mute' }, { text: '❓ مساعدة', callback_data: 'h' }]];
     }
     return this.botShow(chat, mid, text, kb);
@@ -1462,7 +1559,8 @@ export class Db {
     if (b.sourceId && out.notjob) this.run(`UPDATE sources SET rejected = COALESCE(rejected,0) + ? WHERE id=?`, out.notjob, b.sourceId);
     this.cleanup();
     // النشر في القناة: مرة كل 3 دقائق على الأكثر (كان مع كل دفعة جلب ← ملايين القراءات يومياً)
-    if (out.added && Date.now() - (this._lastFl || 0) > 180e3) { this._lastFl = Date.now(); this.ctx.waitUntil(this.chanFlush()); }
+    const rqc = this.rqCfg();
+    if (out.added && !rqc.frozen && Date.now() - (this._lastFl || 0) > (rqc.eco ? 600e3 : 180e3)) { this._lastFl = Date.now(); this.ctx.waitUntil(this.chanFlush()); }
     return json(out);
   }
 
@@ -1472,6 +1570,7 @@ export class Db {
   }
 
   cleanup() {
+    this._tag = 'cleanup';
     const last = +((this.one(`SELECT v FROM meta WHERE k='cleanup'`) || {}).v || 0);
     if (Date.now() - last < 6 * 3600e3) return;
     this.run(`DELETE FROM jobs WHERE created < ?`, Date.now() - KEEP_DAYS * DAY);
@@ -1480,7 +1579,7 @@ export class Db {
     this.run(`DELETE FROM seen WHERE at < ?`, Date.now() - 120 * DAY);
     this.run(`DELETE FROM fixes WHERE status<>'pending' AND created < ?`, Date.now() - 30 * DAY);
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('cleanup',?)`, String(Date.now()));
-    try { this.trustCompute(); } catch (_) { /* */ }
+    if (!this.rqCfg().eco) try { this.trustCompute(); } catch (_) { /* */ }
     // نص البحث للفرص القديمة (دفعات)
     for (const r of this.q(`SELECT id, title, org, text FROM jobs INDEXED BY jobs_hay_null WHERE hay IS NULL LIMIT 1500`)) this.run(`UPDATE jobs SET hay=? WHERE id=?`, nrm(`${r.title} ${r.org || ''} ${String(r.text || '').slice(0, 1500)}`).slice(0, 2000), r.id);
   }
@@ -2237,6 +2336,8 @@ export class Db {
    *  إن بقي شيء يجدول نفسه بعد دقيقة (منبّه الـDurable Object). في وضع «التعبئة» نافذة 7 أيام وبلا حد يومي. */
   async chanFlush() {
     if (this._fl) return { busy: true };
+    if (this.rqCfg().frozen) return { frozen: true };
+    this._tag = 'channel';
     this._fl = 1;
     try {
       const cfg = this.chanCfg();
@@ -2295,11 +2396,13 @@ export class Db {
   }
 
   async alarm() {
+    this._tag = 'alarm';
     try {
       // 3.9.3: المنبّه لإرسال رسائل المشتركين لا يعيد فحص القناة إلا إن بقي فيها ما يُنشر
       if ((this.one(`SELECT v FROM meta WHERE k='chan_more'`) || {}).v === '1') await this.chanFlush();
       else { const sd = await this.subDrain(32); if (sd.left > 0) await this.ctx.storage.setAlarm(Date.now() + 5e3); }
     } catch (_) { /* */ }
+    try { await this.readsFlush(); } catch (_) { /* */ }
   }
 
   async chanPostJob(cfg, r, origin) {
@@ -2518,13 +2621,15 @@ export class Db {
     const cfg = this.libCfg();
     // 3.9.3: طلبات خفيفة (الإعدادات فقط، أو نسخ البوت فقط) بدل قراءة جدول الملفات كاملاً عدة مرات
     if (mode === 'cfg') return json({ cfg });
+    const rqc = this.rqCfg();
+    if (rqc.frozen) return json({ cfg, backfill: [], publish: [], unpublish: [], botcopy: [], index: null, idxIds: {}, names: {}, restore: null, frozen: 1 });
     const botcopy0 = () => this.q(`SELECT id, arch FROM learn INDEXED BY learn_bc WHERE arch>0 AND bot_fid IS NULL AND hidden=0 ORDER BY id DESC LIMIT 60`);
     if (mode === 'botcopy') return json({ cfg, botcopy: botcopy0() });
     const libRe = `https://t.me/${cfg.lib}/`;
     // المهام الثقيلة (النشر، الإزالة، الفهرس) كل 3 ساعات فقط
     const heavyAt = +((this.one(`SELECT v FROM meta WHERE k='lib_heavy_at'`) || {}).v || 0);
     const restore0 = (this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v;
-    const heavy = restore0 || Date.now() - heavyAt > 3 * 3600e3;
+    const heavy = restore0 || Date.now() - heavyAt > (rqc.eco ? 8 : 3) * 3600e3;
     if (heavy) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_heavy_at',?)`, String(Date.now()));
     // تصنيف الملفات القديمة التي لم تُصنَّف بعد (مرة واحدة)
     for (const r of this.q(`SELECT id, title, text, howto, fsize FROM learn INDEXED BY learn_rn WHERE ftype IS NOT NULL AND rights IS NULL LIMIT 400`)) {
@@ -3063,6 +3168,8 @@ export class Db {
 
   /** ما يبحث عنه حساب القراءة في هذه الجولة: طلبات الأدمن + 3 كلمات تلقائية بالتناوب */
   libSearchCfg(n = 1) {
+    const rqc = this.rqCfg();
+    if (rqc.eco || rqc.frozen) return json({ manual: rqc.frozen ? [] : this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto: [] });
     const kw = this.libKw(), i = +((this.one(`SELECT v FROM meta WHERE k='lib_kw_i'`) || {}).v || 0) % Math.max(1, kw.length);
     const auto = [...Array(3 * Math.max(1, Math.min(5, n))).keys()].map(j => kw[(i + j) % kw.length]).filter(Boolean).filter((x, j, a) => a.indexOf(x) === j);
     return json({ manual: this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto });
@@ -3630,6 +3737,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     return [`📈 الوصول — ${per}`,
       `🎯 مشتركو البوت: ${bs.total} (جدد ${bs.fresh}) • وصلتهم فرصة مطابقة هذا الأسبوع: ${bs.reached} • رسائل فرص: ${bs.delivered}`,
       (() => { const L = this.libStats(); return L.total ? `📚 المكتبة: ${L.total} ملف • ✅ مجاني ${L.free} (منشور ${L.pub}) • ⚠️ محمي ${L.prot} • ❔ غير معروف ${L.unk} • 🗄 مؤرشف ${L.arch} • 🤖 عند البوت ${L.bot} • 🎓 من قنوات التعلّم ${L.chan} • 🔎 من البحث ${L.srch} (جديد في الفترة: ${this.evSum('lib_chan', days)} + ${this.evSum('lib_srch_new', days)}، استعلامات ${this.evSum('lib_srch_q', days)}) • 📥 أُرسل للمشتركين ${this.evSum('lib_send', days)}` : ''; })(),
+      (() => { const n = this.evSum('rr', days); return n ? `📊 القراءات (حد Cloudflare): ${(n / 1e6).toFixed(2)} مليون${days > 1 ? ' (متوسط ' + (n / days / 1e6).toFixed(2) + ' يومياً)' : ''} • اليوم ${Math.round(100 * this.readsToday().n / 5e6)}% من الحد` : ''; })(),
       (() => { const rs = this.q(`SELECT k, state, paused, flood_until FROM rdr`); if (!rs.length) return ''; const w = rs.filter(r => r.state === 'ok' && !r.paused && !(r.flood_until > Date.now())).length;
         return `👥 حسابات القراءة: ${w} يعمل من ${rs.length} • 📖 قرأ ${this.evSum('rdr_read', days)} • 🗄 أرشف ${this.evSum('rdr_arch', days)} • 🔎 بحث ${this.evSum('rdr_srch', days)} • ➕ أُضيف ${this.evSum('rdr_added', days)}`; })(),
       (() => { const f = this.evSum('disc_found', days), a = this.evSum('disc_added', days), ig = this.evSum('disc_ignored', days); const got = this.q(`SELECT d.title, (SELECT COUNT(*) FROM jobs j JOIN sources s ON s.id=d.source_id WHERE j.src=s.name AND j.created>?) n FROM disc d WHERE d.state=1 ORDER BY n DESC LIMIT 3`, since); return (f || a || ig || got.length) ? `📡 اكتشاف القنوات: فُحصت ${f} • أُضيفت ${a} • تُجوهلت ${ig}${got.length ? ' • الأكثر جلباً: ' + got.map(g => `${g.title} (${g.n})`).join('، ') : ''}` : ''; })(),
