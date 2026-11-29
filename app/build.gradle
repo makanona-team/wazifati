@@ -18,8 +18,8 @@ android {
         applicationId 'com.feras.wazifati'
         minSdk 26
         targetSdk 34
-        versionCode 38
-        versionName '3.5'
+        versionCode 39
+        versionName '3.6'
         buildConfigField 'String', 'API_URL', "\"${apiUrl}\""
         buildConfigField 'String', 'GOOGLE_CLIENT_ID', "\"${googleClientId}\""
     }

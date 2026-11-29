@@ -4341,12 +4341,13 @@ public class MainActivity extends Activity {
                 if (o == null) continue;
                 final String h = str(o, "handle");
                 LinearLayout c = card(this);
-                c.addView(text(this, str(o, "title") + "  @" + h, 15, TEXT, true));
+                c.addView(text(this, ("learn".equals(str(o, "purpose")) ? "🎓 " : "💼 ") + str(o, "title") + "  @" + h, 15, TEXT, true));
                 TextView lk = text(this, "t.me/" + h, 13, PRIMARY, false);
                 lk.setOnClickListener(v -> openUrl("https://t.me/" + h));
                 c.addView(lk);
                 c.addView(text(this, "⭐ " + o.optInt("score") + "/100" + (o.optInt("subs") > 0 ? " • 👥 " + o.optInt("subs") : "")
-                        + "\n💼 وظائف " + o.optInt("job_pct") + "٪ • 🇸🇾 سورية " + o.optInt("syr_pct") + "٪ • 🆕 جديد " + o.optInt("new_pct") + "٪"
+                        + ("learn".equals(str(o, "purpose")) ? "\n🎓 تعلّم " + o.optInt("learn_pct") + "٪ • 📄 " + o.optInt("files") + " ملفاً • 🌐 عربي " + o.optInt("ar_pct") + "٪"
+                           : "\n💼 وظائف " + o.optInt("job_pct") + "٪ • 🇸🇾 سورية " + o.optInt("syr_pct") + "٪ • 🆕 جديد " + o.optInt("new_pct") + "٪")
                         + "\n📈 " + o.optDouble("per_week") + " منشور/أسبوع • 🔎 " + str(o, "via")
                         + (str(o, "sample").isEmpty() ? "" : "\n📝 " + str(o, "sample"))
                         + (state == 1 ? "\n✅ جلبت " + o.optInt("got") + " فرصة منذ إضافتها" : "")

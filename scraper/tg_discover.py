@@ -14,8 +14,8 @@ import urllib.request
 from telethon import TelegramClient, errors, functions, types
 from telethon.sessions import StringSession
 
-MAX_CANDS = 45        # أقصى عدد قنوات تُفحص في التشغيل الواحد
-TIME_BUDGET = 8 * 60
+MAX_CANDS = 60        # أقصى عدد قنوات تُفحص في التشغيل الواحد
+TIME_BUDGET = 11 * 60
 POSTS = 50
 
 
@@ -49,14 +49,15 @@ async def _run(api, log, api_id, api_hash, sess):
         if not await client.is_user_authorized():
             log("⚠️ الجلسة غير صالحة")
             return None
-        # 1) البحث بالكلمات
-        for kw in cfg.get("keywords", []):
-            if len(cands) >= MAX_CANDS * 2 or time.time() - t0 > TIME_BUDGET / 3:
+        # 1) البحث بالكلمات (وظائف ثم تعلّم بالعربي والإنجليزي)
+        kws = [(k, "") for k in cfg.get("keywords", [])] + [(k, "🎓 ") for k in cfg.get("learnKeywords", [])]
+        for kw, pre in kws:
+            if len(cands) >= MAX_CANDS * 3 or time.time() - t0 > TIME_BUDGET / 3:
                 break
             try:
                 r = await client(functions.contacts.SearchRequest(q=kw, limit=25))
                 for ch in r.chats:
-                    add(ch, f"بحث «{kw}»")
+                    add(ch, f"{pre}بحث «{kw}»")
             except errors.FloodWaitError as e:
                 log(f"⏳ انتظار {e.seconds}ث من تيليغرام")
                 if e.seconds > 60:
@@ -106,8 +107,9 @@ async def _run(api, log, api_id, api_hash, sess):
                 posts = []
                 async for m in client.iter_messages(c["handle"], limit=POSTS):
                     txt = (m.message or "").strip()
-                    if txt:
-                        posts.append({"text": txt[:3000], "date": int(m.date.timestamp() * 1000)})
+                    fn = getattr(getattr(m, "file", None), "name", None) if getattr(m, "document", None) else None
+                    if txt or fn:
+                        posts.append({"text": txt[:3000], "date": int(m.date.timestamp() * 1000), "file": fn or ""})
                 c["posts"] = posts
                 batch.append(c)
                 total += 1

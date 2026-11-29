@@ -62,6 +62,7 @@ class Ctx:
         self.lib, self.libmap, self.no_fwd, self.dirty = None, {}, {}, False
         self.groups = None
         self.dead, self.backup = False, False
+        self.libcfg, self.arch_ent = {}, None
 
     def left(self):
         return TIME_BUDGET - (time.time() - self.t0)
@@ -315,8 +316,35 @@ async def ensure_library(client, ctx):
     ctx.api("/tg/secret", {"k": "lib", "v": json.dumps(ctx.lib)})
 
 
+async def pdf_text(client, m, budget):
+    """نص أول صفحتين من PDF صغير (للتصنيف أدق: الاختصاص والحقوق). حد أقصى لعدد الملفات لكل تشغيل."""
+    try:
+        f = getattr(m, "file", None)
+        if budget[0] <= 0 or not f or not (f.name or "").lower().endswith(".pdf") or (f.size or 0) > 6 * 1024 * 1024:
+            return ""
+        budget[0] -= 1
+        import io
+        from pypdf import PdfReader  # noqa
+        data = await client.download_media(m, file=bytes)
+        r = PdfReader(io.BytesIO(data))
+        return "\n".join((r.pages[i].extract_text() or "") for i in range(min(2, len(r.pages))))[:4000]
+    except Exception:  # noqa
+        return ""
+
+
+async def _archive_entity(client, ctx):
+    if getattr(ctx, "arch_ent", None) is None:
+        try:
+            ctx.arch_ent = await client.get_entity(types.PeerChannel(int(str(ctx.libcfg.get("archive", "0")).replace("-100", ""))))
+        except Exception as e:  # noqa
+            ctx.arch_ent = False
+            ctx.log(f"⚠️ الأرشيف الخاص غير متاح (هل الحساب مشرف فيه؟): {e}")
+    return ctx.arch_ent or None
+
+
 async def to_library(client, ctx, bot, posts):
-    """يوجّه ملفات الدفعة إلى القناة (مرة واحدة لكل ملف) ويضع الرابط المباشر في open."""
+    """3.6: كل ملف جديد ← يُصنَّف (اختصاص/نوع/لغة/حقوق) ← يُحفظ في الأرشيف الخاص دائماً ←
+    ويُنشر في المكتبة العامة فقط إن كان «✅ مجانياً». المحمي وغير المعروف يبقى رابطه طريق البوت الأصلي."""
     if ctx.lib is None or ctx.no_fwd.get(bot) or not ctx.lib.get("username"):
         return
     un = ctx.lib["username"]
@@ -326,24 +354,192 @@ async def to_library(client, ctx, bot, posts):
         if not p.get("_mid"):
             continue
         if k in ctx.libmap:
-            p["open"] = f"https://t.me/{un}/{ctx.libmap[k]}"
+            v = ctx.libmap[k]
+            if isinstance(v, int):
+                p["open"] = f"https://t.me/{un}/{v}"
         else:
             todo.append(p)
-    for i in range(0, len(todo), 20):
-        chunk = todo[i:i + 20]
-        try:
-            res = await client.forward_messages(un, [p["_mid"] for p in chunk], from_peer=bot)
-        except errors.ChatForwardsRestrictedError:
-            ctx.no_fwd[bot] = True
-            ctx.log(f"🔒 البوت {bot} يمنع التوجيه؛ تبقى ملفاته بطريقة «افتح البوت ← اضغط…»")
+    arch = await _archive_entity(client, ctx)
+    budget = [6]
+    for i in range(0, len(todo), 10):
+        if ctx.left() < 90:
             return
-        res = res if isinstance(res, list) else [res]
-        for p, m in zip(chunk, res):
+        chunk = todo[i:i + 10]
+        try:
+            msgs = await client.get_messages(bot, ids=[p["_mid"] for p in chunk])
+        except Exception as e:  # noqa
+            ctx.log(f"تعذّر قراءة ملفات {bot}: {e}")
+            return
+        items = []
+        for p, m in zip(chunk, msgs):
+            f = getattr(m, "file", None) if m else None
+            items.append({"name": (f.name if f else "") or (p.get("file") or {}).get("name", ""), "caption": (m.message if m else "") or "",
+                          "size": (p.get("file") or {}).get("size", ""), "howto": p.get("howto", ""), "text": await pdf_text(client, m, budget) if m else ""})
+        try:
+            cls = ctx.api("/tg/libclass", {"items": items}).get("items", [])
+        except Exception:  # noqa
+            cls = [{"rights": "unk", "caption": ""}] * len(items)
+        for p, m, c in zip(chunk, msgs, cls):
+            if not m or not getattr(m, "media", None):
+                continue
+            k = f"{bot}:{p['_key']}"
+            try:
+                a_id = None
+                if arch:
+                    am = await client.send_file(arch, m.media, caption=c.get("caption", ""), parse_mode="html")
+                    a_id = am.id
+                    await asyncio.sleep(2)
+                p.update({"rights": c.get("rights", "unk"), "doctype": c.get("doctype", ""), "publisher": c.get("publisher", ""), "arch": a_id})
+                if c.get("rights") == "free":
+                    lm = await client.send_file(un, m.media, caption=c.get("caption", ""), parse_mode="html")
+                    ctx.libmap[k] = lm.id
+                    p["open"] = f"https://t.me/{un}/{lm.id}"
+                    await asyncio.sleep(2)
+                else:
+                    ctx.libmap[k] = f"a{a_id or 0}"
+                ctx.dirty = True
+            except errors.ChatForwardsRestrictedError:
+                ctx.no_fwd[bot] = True
+                ctx.log(f"🔒 البوت {bot} يمنع النسخ؛ تبقى ملفاته بطريقة «افتح البوت ← اضغط…»")
+                return
+            except errors.FloodWaitError as e:
+                ctx.log(f"⏸ انتظار {e.seconds}ث — إكمال المكتبة في التشغيل القادم")
+                return
+            except Exception as e:  # noqa
+                ctx.log(f"مكتبة: {e}")
+
+
+async def lib_tasks(client, ctx):
+    """مهام المكتبة كل تشغيل (بحدود الوقت): أرشفة القديم، نشر ما صار مجانياً، إزالة المحمي من العامة،
+    نسخة عند البوت، الفهرس المثبّت، والاستعادة إلى قناة جديدة."""
+    try:
+        t = ctx.api("/tg/libtodo")
+    except Exception as e:  # noqa
+        ctx.log(f"مهام المكتبة: {e}")
+        return
+    ctx.libcfg = t.get("cfg", {})
+    arch = await _archive_entity(client, ctx)
+    un = (ctx.lib or {}).get("username") or ctx.libcfg.get("lib")
+    done = {"arch": [], "pub": [], "unpub": []}
+    try:
+        lib_ent = await client.get_entity(un)
+    except Exception as e:  # noqa
+        ctx.log(f"⚠️ المكتبة العامة @{un} غير متاحة: {e}")
+        lib_ent = None
+
+    async def media_of(ent, mid):
+        ms = await client.get_messages(ent, ids=[mid])
+        return ms[0] if ms and ms[0] and getattr(ms[0], "media", None) else None
+
+    try:
+        # 1) أرشفة ملفات المكتبة العامة القديمة (+ إزالة غير المجاني منها)
+        for r in t.get("backfill", []):
+            if ctx.left() < 120 or not arch or not lib_ent:
+                break
+            m = await media_of(lib_ent, r["libmsg"]) if r.get("libmsg") else None
+            if not m:
+                done["arch"].append({"id": r["id"], "arch": 0})
+                continue
+            am = await client.send_file(arch, m.media, caption=r.get("caption", ""), parse_mode="html")
+            done["arch"].append({"id": r["id"], "arch": am.id})
+            if r.get("rights") != "free":
+                await client.delete_messages(lib_ent, [r["libmsg"]])
+                done["unpub"].append(r["id"])
+                for k, v in list(ctx.libmap.items()):
+                    if v == r["libmsg"]:
+                        ctx.libmap[k] = f"a{am.id}"
+                        ctx.dirty = True
+            await asyncio.sleep(2.5)
+        # 2) نشر ما صار مجانياً (بقرار الأدمن) من الأرشيف
+        for r in t.get("publish", []):
+            if ctx.left() < 100 or not arch or not lib_ent:
+                break
+            m = await media_of(arch, r["arch"])
+            if not m:
+                continue
+            lm = await client.send_file(lib_ent, m.media, caption=r.get("caption", ""), parse_mode="html")
+            done["pub"].append({"id": r["id"], "libmsg": lm.id})
+            await asyncio.sleep(2.5)
+        # 3) إزالة ما صار محمياً من المكتبة العامة
+        rm = [r for r in t.get("unpublish", []) if r.get("libmsg")]
+        if rm and lib_ent:
+            await client.delete_messages(lib_ent, [r["libmsg"] for r in rm])
+            done["unpub"] += [r["id"] for r in rm]
+            gone = {r["libmsg"] for r in rm}
+            for k, v in list(ctx.libmap.items()):
+                if v in gone:
+                    ctx.libmap[k] = "a0"
+                    ctx.dirty = True
+        # 4) نسخة عند البوت (file_id) — نرسل الملف للبوت من الأرشيف
+        bot = ctx.libcfg.get("bot")
+        for r in t.get("botcopy", []):
+            if ctx.left() < 90 or not arch or not bot:
+                break
+            m = await media_of(arch, r["arch"])
             if m:
-                ctx.libmap[f"{bot}:{p['_key']}"] = m.id
-                p["open"] = f"https://t.me/{un}/{m.id}"
-        ctx.dirty = True
-        await asyncio.sleep(4)
+                await client.send_file(bot, m.media, caption=f"lib:{r['id']}")
+                await asyncio.sleep(1.5)
+        # 5) الفهرس: رسالة لكل اختصاص + فهرس رئيسي مثبّت
+        idx, ids = t.get("index"), dict(t.get("idxIds") or {})
+        if idx and lib_ent and ctx.left() > 60:
+            names = t.get("names", {})
+            for sp, txt in idx.items():
+                try:
+                    if ids.get(sp):
+                        await client.edit_message(lib_ent, ids[sp], txt, parse_mode="html", link_preview=False)
+                    else:
+                        mm = await client.send_message(lib_ent, txt, parse_mode="html", link_preview=False, silent=True)
+                        ids[sp] = mm.id
+                except errors.MessageNotModifiedError:
+                    pass
+                except Exception:  # noqa
+                    mm = await client.send_message(lib_ent, txt, parse_mode="html", link_preview=False, silent=True)
+                    ids[sp] = mm.id
+                await asyncio.sleep(1.5)
+            master = "📑 <b>فهرس مكتبة وظيفتي</b>\nاختر اختصاصك:\n\n" + "\n".join(
+                f'• <a href="https://t.me/{un}/{ids[sp]}">{names.get(sp, sp)}</a>' for sp in idx if ids.get(sp))
+            try:
+                if ids.get("_master"):
+                    await client.edit_message(lib_ent, ids["_master"], master, parse_mode="html", link_preview=False)
+                else:
+                    mm = await client.send_message(lib_ent, master, parse_mode="html", link_preview=False, silent=True)
+                    ids["_master"] = mm.id
+                    await client.pin_message(lib_ent, mm.id, notify=False)
+            except errors.MessageNotModifiedError:
+                pass
+            except Exception as e:  # noqa
+                ctx.log(f"الفهرس: {e}")
+            done["idx"] = ids
+        # 6) الاستعادة إلى قناة عامة جديدة (عند حظر المكتبة)
+        rs = t.get("restore")
+        if rs and arch and ctx.left() > 120:
+            try:
+                new = await client.get_entity(rs["to"])
+                n = 0
+                for r in ctx.api("/tg/librestore").get("items", []):
+                    if ctx.left() < 90:
+                        break
+                    m = await media_of(arch, r["arch"])
+                    if m:
+                        lm = await client.send_file(new, m.media, caption=r.get("caption", ""), parse_mode="html")
+                        ctx.api("/tg/librestore", {"id": r["id"], "libmsg": lm.id, "to": rs["to"]})
+                        n += 1
+                        await asyncio.sleep(2.5)
+                if n == 0:
+                    done["restored"] = rs["to"]
+                    ctx.lib = {"id": new.id, "username": rs["to"]}
+                    ctx.api("/tg/secret", {"k": "lib", "v": json.dumps(ctx.lib)})
+            except Exception as e:  # noqa
+                ctx.log(f"♻️ الاستعادة: {e}")
+    except errors.FloodWaitError as e:
+        ctx.log(f"⏸ مكتبة: انتظار {e.seconds}ث")
+    except Exception as e:  # noqa
+        ctx.log(f"مهام المكتبة: {e}")
+    finally:
+        try:
+            ctx.api("/tg/libdone", done)
+        except Exception as e:  # noqa
+            ctx.log(f"تعذّر حفظ مهام المكتبة: {e}")
 
 
 # ---------- التشغيل ----------
@@ -396,7 +592,11 @@ async def run(ctx, sources, api_id, api_hash, sess):
             except Exception as e:  # noqa — المكتبة اختيارية، لا توقف الفهرسة
                 ctx.lib = None
                 ctx.log(f"⚠️ مكتبة وظيفتي: {e}")
-        ctx.api("/tg/status", {"ok": True, "name": ("🔁 احتياطي: " if getattr(ctx, "backup", False) else "") + (me.first_name or "") + (f" @{me.username}" if me.username else "")})
+        ctx.api("/tg/status", {"ok": True, "id": me.id, "name": ("🔁 احتياطي: " if getattr(ctx, "backup", False) else "") + (me.first_name or "") + (f" @{me.username}" if me.username else "")})
+        try:
+            ctx.libcfg = ctx.api("/tg/libtodo").get("cfg", {})
+        except Exception:  # noqa
+            ctx.libcfg = {}
         try:   # إحصائيات قناتنا: مشاهدات آخر المنشورات + عدد المشتركين (قناة عامة نملكها؛ لا محادثات شخصية)
             ch = await client.get_entity("wazifati_jobs")
             views = {str(m.id): (m.views or 0) async for m in client.iter_messages(ch, limit=150) if m.views}
@@ -435,6 +635,8 @@ async def run(ctx, sources, api_id, api_hash, sess):
                 ctx.api("/report", {"id": sid, "ok": False, "err": msg})
                 ctx.log(f"❌ {name}: {msg}")
             await asyncio.sleep(3)
+        if ctx.left() > 90 and ctx.lib is not None:
+            await lib_tasks(client, ctx)
     finally:
         if ctx.dirty:
             try:

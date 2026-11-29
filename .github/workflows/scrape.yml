@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: مكتبة حساب القراءة (telethon)
-        run: pip install -q "telethon>=1.36,<2" || echo "تعذّر تثبيت telethon"
+        run: pip install -q "telethon>=1.36,<2" pypdf || echo "تعذّر تثبيت telethon"
 
       - name: الجلب (scrape)
         env:
