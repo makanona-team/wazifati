@@ -16,6 +16,8 @@ concurrency:
 
 jobs:
   scrape:
+    # مؤقت: إيقاف الجلب السريع حتى تصفير حد القراءة اليومي في Cloudflare (2026-11-30 00:00 UTC)، ثم يعود تلقائياً
+    if: ${{ github.event_name == 'workflow_dispatch' || github.run_started_at >= '2026-11-30T00:05:00Z' }}
     runs-on: ubuntu-latest
     timeout-minutes: 9
     steps:
