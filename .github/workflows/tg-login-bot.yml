@@ -1,0 +1,30 @@
+name: ربط حساب قراءة من البوت
+
+# يُشغَّل تلقائياً من الخادم عند ضغط «➕ إضافة حساب» في البوت. لا حاجة لتشغيله يدوياً.
+on:
+  workflow_dispatch:
+    inputs:
+      req:
+        description: 'رقم الطلب (يضعه الخادم)'
+        required: true
+
+concurrency:
+  group: tg-login-bot-${{ inputs.req }}
+
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "telethon>=1.36,<2" requests
+      - name: تسجيل الدخول
+        env:
+          SIGN_PASS: ${{ secrets.SIGN_PASS }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          REQ: ${{ inputs.req }}
+        run: |
+          git fetch -q origin config && export WZ_API=$(git show origin/config:api-url.txt | tr -d '\r\n ')
+          export WZ_KEY=$(printf '%s' "$SIGN_PASS:wazifati-ingest" | sha256sum | cut -c1-40)
+          python3 scraper/tg_login_bot.py

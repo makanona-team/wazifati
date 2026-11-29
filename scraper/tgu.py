@@ -54,18 +54,37 @@ def menu_of(msgs):
     return None
 
 
-class Ctx:
-    def __init__(self, api, send, log):
-        self.api, self.send, self.log = api, send, log
+class Shared:
+    """ما تتشاركه حسابات القراءة في التشغيل الواحد (خريطة المكتبة، المفاتيح المعروفة، الوقت)."""
+    def __init__(self):
         self.t0 = time.time()
+        self.libmap, self.no_fwd, self.dirty, self.kk = {}, {}, False, None
+
+
+class Ctx:
+    def __init__(self, api, send, log, sh=None, k="s1", label=""):
+        self.api, self.send, self._log = api, send, log
+        self.sh = sh or Shared()
+        self.k, self.label = k, label
         self.joins = 0
-        self.lib, self.libmap, self.no_fwd, self.dirty = None, {}, {}, False
+        self.lib = None
         self.groups = None
         self.dead, self.backup = False, False
         self.libcfg, self.arch_ent = {}, None
+        self.flood_until, self.err = 0, ""
+        self.n_read = self.n_arch = self.n_srch = 0
+
+    def log(self, t):
+        self._log((f"[{self.label}] " if self.label else "") + t)
+
+    # مشتركة بين الحسابات
+    libmap = property(lambda self: self.sh.libmap, lambda self, v: setattr(self.sh, "libmap", v))
+    no_fwd = property(lambda self: self.sh.no_fwd)
+    dirty = property(lambda self: self.sh.dirty, lambda self, v: setattr(self.sh, "dirty", v))
+    _kk = property(lambda self: self.sh.kk, lambda self, v: setattr(self.sh, "kk", v))
 
     def left(self):
-        return TIME_BUDGET - (time.time() - self.t0)
+        return TIME_BUDGET - (time.time() - self.sh.t0)
 
 
 # ---------- مجموعات وقنوات ----------
@@ -335,7 +354,17 @@ async def pdf_text(client, m, budget):
 async def _archive_entity(client, ctx):
     if getattr(ctx, "arch_ent", None) is None:
         try:
-            ctx.arch_ent = await client.get_entity(types.PeerChannel(int(str(ctx.libcfg.get("archive", "0")).replace("-100", ""))))
+            aid = int(str(ctx.libcfg.get("archive", "0")).replace("-100", ""))
+            try:
+                ctx.arch_ent = await client.get_entity(types.PeerChannel(aid))
+            except (ValueError, errors.RPCError):   # حساب مساعد: القناة الخاصة تُعرف من محادثاته
+                ctx.arch_ent = None
+                async for d in client.iter_dialogs():
+                    if isinstance(d.entity, types.Channel) and d.entity.id == aid:
+                        ctx.arch_ent = d.entity
+                        break
+                if ctx.arch_ent is None:
+                    raise RuntimeError("الحساب ليس عضواً في الأرشيف الخاص")
         except Exception as e:  # noqa
             ctx.arch_ent = False
             ctx.log(f"⚠️ الأرشيف الخاص غير متاح (هل الحساب مشرف فيه؟): {e}")
@@ -395,6 +424,7 @@ async def archive_pairs(client, ctx, pairs, tag):
                 ctx.libmap[k] = f"a{a_id or 0}"
             known_keys(ctx).add(p["_key"])
             ctx.dirty = True
+            ctx.n_arch += 1
             done.append(p)
     return done
 
@@ -541,7 +571,7 @@ async def learn_files(client, ctx, chans):
 async def lib_extra(client, ctx):
     if ctx.lib is None:
         return
-    for fn, args, need, label in ((lib_search, (), 150, "بحث الملفات"), (learn_files, (getattr(ctx, "learn", []),), 150, "ملفات قنوات التعلّم")):
+    for fn, args, need, label in ((lib_search, (getattr(ctx, "search_jobs", []),), 150, "بحث الملفات"), (learn_files, (getattr(ctx, "learn", []),), 150, "ملفات قنوات التعلّم")):
         if ctx.left() > need:
             try:
                 await fn(client, ctx, *args)
@@ -549,24 +579,19 @@ async def lib_extra(client, ctx):
                 ctx.log(f"{label}: {e}")
 
 
-async def lib_search(client, ctx):
+async def lib_search(client, ctx, jobs):
     """(ب) بحث عام في تيليغرام عن ملفات بالكلمات: طلبات الأدمن من البوت أولاً ثم كلمات الاختصاصات بالتناوب.
     فقط منشورات القنوات العامة (لا مجموعات ولا محادثات شخصية)."""
-    if ctx.lib is None:
+    if ctx.lib is None or not jobs:
         return
-    try:
-        cfg = ctx.api("/tg/libsearch")
-    except Exception as e:  # noqa
-        ctx.log(f"بحث الملفات: {e}")
-        return
-    jobs = [dict(x, manual=True) for x in cfg.get("manual", [])] + [{"q": q} for q in cfg.get("auto", [])]
     flt = types.InputMessagesFilterDocument()
     results = []
-    for j in jobs[:SEARCH_PER_RUN + len(cfg.get("manual", []))]:
+    for j in jobs:
         if ctx.left() < 120:
             break
         q = j["q"]
         res = {"q": q, "chat": j.get("chat"), "found": 0, "new": 0, "free": 0, "items": []}
+        ctx.n_srch += 1
         try:
             pairs, seen = [], known_keys(ctx)
             async for m in client.iter_messages(None, search=q, filter=flt, limit=40):
@@ -750,106 +775,211 @@ def report_all(ctx, sources, err):
 
 
 def main(sources, api, send, log, learn=None):
-    ctx = Ctx(api, send, log)
     api_id, api_hash = os.environ.get("TG_API_ID", "").strip(), os.environ.get("TG_API_HASH", "").strip()
-    sess = ""
-    try:
-        sess = api("/tg/secret?k=session").get("v", "")
-    except Exception as e:  # noqa
-        log(f"تعذّر جلب الجلسة: {e}")
-    sess2 = ""
-    try:
-        sess2 = api("/tg/secret?k=session2").get("v", "")
-    except Exception:  # noqa
-        pass
-    if not (api_id and api_hash and (sess or sess2)):
-        log(f"⏸ حساب القراءة غير مفعّل؛ {len(sources)} مصدر بانتظاره")
-        report_all(ctx, sources, "⏸ بانتظار تفعيل حساب القراءة الخاص")
-        return 0
-    ctx.learn = learn or []
-    added = asyncio.run(run(ctx, sources, int(api_id), api_hash, sess)) if sess else 0
-    if (ctx.dead or not sess) and sess2:   # الحساب الأساسي متوقف ← الاحتياطي يكمل العمل
-        log("🔁 الحساب الأساسي متوقف — التشغيل بالحساب الاحتياطي")
-        ctx.dead = False
-        ctx.backup = True
-        added += asyncio.run(run(ctx, sources, int(api_id), api_hash, sess2))
-    return added
-
-
-async def run(ctx, sources, api_id, api_hash, sess):
-    client = TelegramClient(StringSession(sess), api_id, api_hash, device_model="Wazifati Reader",
-                            system_version="Linux", app_version="2.8", lang_code="ar")
-    added = 0
-    await client.connect()
-    try:
-        if not await client.is_user_authorized():
-            ctx.dead = True
-            ctx.api("/tg/status", {"ok": False, "alert": True, "err": ("الاحتياطي: " if getattr(ctx, "backup", False) else "") + "الجلسة منتهية أو أُلغيت"})
-            report_all(ctx, sources, "⏸ حساب القراءة يحتاج تسجيل دخول جديد")
-            return 0
-        me = await client.get_me()
-        if True:   # 3.7: المكتبة لازمة أيضاً لملفات قنوات التعلّم والبحث
-            try:
-                await ensure_library(client, ctx)
-            except Exception as e:  # noqa — المكتبة اختيارية، لا توقف الفهرسة
-                ctx.lib = None
-                ctx.log(f"⚠️ مكتبة وظيفتي: {e}")
-        ctx.api("/tg/status", {"ok": True, "id": me.id, "name": ("🔁 احتياطي: " if getattr(ctx, "backup", False) else "") + (me.first_name or "") + (f" @{me.username}" if me.username else "")})
+    pool = []
+    for k, sk in (("s1", "session"), ("s2", "session2")):
         try:
-            ctx.libcfg = ctx.api("/tg/libtodo").get("cfg", {})
-        except Exception:  # noqa
-            ctx.libcfg = {}
-        try:   # إحصائيات قناتنا: مشاهدات آخر المنشورات + عدد المشتركين (قناة عامة نملكها؛ لا محادثات شخصية)
-            ch = await client.get_entity("wazifati_jobs")
-            views = {str(m.id): (m.views or 0) async for m in client.iter_messages(ch, limit=150) if m.views}
-            ctx.api("/tg/chanviews", {"views": views})
+            v = api(f"/tg/secret?k={sk}").get("v", "")
+            if v:
+                pool.append({"k": k, "sess": v, "name": "الأساسي" if k == "s1" else "الاحتياطي"})
         except Exception as e:  # noqa
-            ctx.log(f"تعذّر جلب مشاهدات القناة: {e}")
-        # المجموعات والقنوات أولاً (سريعة)، ثم فهرسة البوتات الطويلة في ما تبقى من الوقت
-        did_extra = False
-        for s in sorted(sources, key=lambda x: x["kind"] == "tgbot"):
-            if s["kind"] == "tgbot" and not did_extra:   # 3.7: الملفات والبحث قبل البوتات الطويلة (تكمل البوتات لاحقاً)
-                did_extra = True
-                await lib_extra(client, ctx)
-            if ctx.left() < 60:
-                ctx.log("⏱ انتهى وقت حساب القراءة لهذا التشغيل؛ الباقي في التشغيل القادم")
-                break
-            sid, name = s["id"], s.get("name") or s["value"]
-            try:
-                if s["kind"] == "tgbot":
-                    n, left, state = await crawl_bot(client, ctx, s, name)
-                    note = (state.get("note") or "فُهرس مؤخراً") if left is None else ("⏸ " + state.get("note", "") if left == -1 or state.get("pause_until") else (f"باقٍ {left} قسم" if left else "اكتملت الفهرسة"))
-                    ctx.api("/report", {"id": sid, "ok": True, "count": n, "state": json.dumps(state, ensure_ascii=False)})
-                    ctx.log(f"🤖 {name}: {n} عنصر ({note})")
-                else:
-                    posts, title = await chat_posts(client, ctx, s)
-                    res = ctx.send(posts, sid, title or name) if posts else {}
-                    added += res.get("added", 0)
-                    ctx.api("/report", {"id": sid, "ok": True, "count": len(posts), "name": title or name})
-                    ctx.log(f"👤 {title or name}: {len(posts)} منشور → {res}")
-            except errors.FloodWaitError as e:
-                ctx.api("/report", {"id": sid, "ok": False, "err": f"⏸ تيليغرام طلب الانتظار {e.seconds} ثانية"})
-                ctx.log(f"⏸ FloodWait {e.seconds}s — إيقاف حساب القراءة لهذا التشغيل")
-                break
-            except DEAD as e:
-                ctx.dead = True
-                ctx.api("/tg/status", {"ok": False, "alert": True, "err": type(e).__name__})
-                report_all(ctx, [s], "⏸ حساب القراءة متوقف")
-                break
-            except Exception as e:  # noqa
-                msg = str(e)[:180] or type(e).__name__
-                ctx.api("/report", {"id": sid, "ok": False, "err": msg})
-                ctx.log(f"❌ {name}: {msg}")
-            await asyncio.sleep(3)
-        if not did_extra:
-            await lib_extra(client, ctx)
-        if ctx.left() > 90 and ctx.lib is not None:
-            await lib_tasks(client, ctx)
+            log(f"تعذّر جلب الجلسة {sk}: {e}")
+    skip = {}
+    try:   # 3.8: الحسابات المضافة من البوت + حالة كل حساب (موقوف/محظور مؤقتاً)
+        r = api("/tg/rdr/pool")
+        pool += r.get("accts", [])
+        skip = r.get("skip", {})
+    except Exception as e:  # noqa
+        log(f"تعذّر جلب حسابات القراءة الإضافية: {e}")
+    for a in pool:
+        if a["k"] in skip:
+            log(f"⏸ {a.get('name') or a['k']}: {skip[a['k']]}")
+    pool = [a for a in pool if a["k"] not in skip]
+    if not (api_id and api_hash and pool):
+        log(f"⏸ حساب القراءة غير مفعّل؛ {len(sources)} مصدر بانتظاره")
+        report_all(Ctx(api, send, log), sources, "⏸ بانتظار تفعيل حساب القراءة الخاص")
+        return 0
+    return asyncio.run(run_all(api, send, log, sources, learn or [], pool, int(api_id), api_hash))
+
+
+class Unauth(Exception):
+    pass
+
+
+def owner(key, accts):
+    """توزيع ثابت (rendezvous): المصدر يبقى عند الحساب نفسه، وإضافة حساب تنقل خُمس المصادر فقط."""
+    return max(accts, key=lambda a: hashlib.md5(f"{key}|{a[0].uid}".encode()).hexdigest())
+
+
+async def can_post(client, un_or_ent):
+    try:
+        ent = await client.get_entity(un_or_ent) if isinstance(un_or_ent, str) else un_or_ent
+        p = await client.get_permissions(ent, "me")
+        return bool(p.is_creator or (p.is_admin and getattr(p, "post_messages", True)))
+    except Exception:  # noqa
+        return False
+
+
+async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
+    sh = Shared()
+    accts = []   # [(ctx, client)]
+    seen = set()
+    for a in pool:
+        c = Ctx(api, send, log, sh, a["k"], a.get("name") or a["k"])
+        cl = TelegramClient(StringSession(a["sess"]), api_id, api_hash, device_model="Wazifati Reader",
+                            system_version="Linux", app_version="2.8", lang_code="ar")
+        try:
+            await cl.connect()
+            if not await cl.is_user_authorized():
+                raise Unauth()
+            me = await cl.get_me()
+        except DEAD + (Unauth,) as e:
+            log(f"⛔ {c.label}: الجلسة منتهية ({type(e).__name__})")
+            api("/tg/rdr/report", {"k": c.k, "dead": True, "err": "الجلسة منتهية أو أُلغيت"})
+            if c.k == "s1":
+                api("/tg/status", {"ok": False, "alert": True, "err": "الجلسة منتهية أو أُلغيت"})
+            await cl.disconnect()
+            continue
+        except Exception as e:  # noqa
+            log(f"⚠️ {c.label}: تعذّر الاتصال: {e}")
+            await cl.disconnect()
+            continue
+        if me.id in seen:   # الرقم نفسه مربوط مرتين
+            await cl.disconnect()
+            continue
+        seen.add(me.id)
+        c.uid, c.me = me.id, me
+        c.label = (me.first_name or c.label)[:20]
+        accts.append((c, cl))
+    if not accts:
+        report_all(Ctx(api, send, log), sources, "⏸ حساب القراءة يحتاج تسجيل دخول جديد")
+        return 0
+    pc, pcl = accts[0]   # الحساب الرئيسي: المكتبة، المجموعات الخاصة، مهام الأرشيف
+    try:
+        try:
+            await ensure_library(pcl, pc)
+        except Exception as e:  # noqa
+            pc.lib = None
+            pc.log(f"⚠️ مكتبة وظيفتي: {e}")
+        api("/tg/status", {"ok": True, "id": pc.uid, "name": (pc.me.first_name or "") + (f" @{pc.me.username}" if pc.me.username else "") + (f" + {len(accts) - 1} مساعد" if len(accts) > 1 else "")})
+        try:
+            pc.libcfg = api("/tg/libtodo").get("cfg", {})
+        except Exception:  # noqa
+            pc.libcfg = {}
+        try:   # إحصائيات قناتنا (قناة عامة نملكها)
+            ch = await pcl.get_entity("wazifati_jobs")
+            views = {str(m.id): (m.views or 0) async for m in pcl.iter_messages(ch, limit=150) if m.views}
+            api("/tg/chanviews", {"views": views})
+        except Exception as e:  # noqa
+            pc.log(f"تعذّر جلب مشاهدات القناة: {e}")
+        # صلاحيات الحسابات المساعدة: من لا يستطيع النشر في الأرشيف والمكتبة يقرأ فقط (بلا أرشفة)
+        for c, cl in accts:
+            c.libcfg = pc.libcfg
+            c.adm = {"arch": True, "lib": True}
+            if c is pc:
+                continue
+            c.adm["lib"] = bool(pc.lib) and await can_post(cl, pc.lib["username"])
+            ae = await _archive_entity(cl, c) if pc.libcfg.get("archive") else None
+            c.adm["arch"] = bool(ae) and await can_post(cl, ae)
+            c.lib = pc.lib if (c.adm["lib"] and c.adm["arch"]) else None
+            if c.lib is None:
+                c.log("⚠️ ليس مشرفاً في الأرشيف الخاص و/أو المكتبة العامة ← يقرأ الوظائف فقط بلا أرشفة")
+        arch_ok = [a for a in accts if a[0].lib is not None] or [accts[0]]
+        # التوزيع
+        work = {id(c): [] for c, _ in accts}
+        for s in sources:
+            if s["kind"] in ("tgc", "tgp"):   # العضوية لحساب واحد: يبقى عند الرئيسي
+                work[id(pc)].append(s)
+            else:
+                work[id(owner(s["id"], accts if s["kind"] != "tgbot" else arch_ok)[0])].append(s)
+        for c, _ in accts:
+            c.learn = []
+        for s in learn:
+            owner(f"L{s['id']}", arch_ok)[0].learn.append(s)
+        try:
+            cfg = api(f"/tg/libsearch?n={len(arch_ok)}")
+        except Exception as e:  # noqa
+            cfg = {}
+            pc.log(f"بحث الملفات: {e}")
+        for c, _ in accts:
+            c.search_jobs = []
+        if pc.lib is not None:
+            pc.search_jobs = [dict(x, manual=True) for x in cfg.get("manual", [])]
+        for i, q in enumerate(cfg.get("auto", [])):
+            arch_ok[i % len(arch_ok)][0].search_jobs.append({"q": q})
+        if len(accts) > 1:
+            log("👥 حسابات القراءة: " + " • ".join(f"{c.label}: {len(work[id(c)])} مصدر، {len(c.learn)} قناة تعلّم، {len(c.search_jobs)} بحث" + ("" if c.lib is not None else " (قراءة فقط)") for c, _ in accts))
+        res = await asyncio.gather(*(acct_loop(c, cl, work[id(c)], c is pc) for c, cl in accts), return_exceptions=True)
+        added = 0
+        for (c, _), r in zip(accts, res):
+            if isinstance(r, Exception):
+                c.log(f"❌ {r}")
+                c.err = str(r)[:150]
+            else:
+                added += r
+        return added
     finally:
-        if ctx.dirty:
+        if sh.dirty:
             try:
-                ctx.api("/tg/secret", {"k": "libmap", "v": json.dumps(ctx.libmap)})
+                api("/tg/secret", {"k": "libmap", "v": json.dumps(sh.libmap)})
             except Exception as e:  # noqa
-                ctx.log(f"تعذّر حفظ خريطة المكتبة: {e}")
-        await client.disconnect()
+                log(f"تعذّر حفظ خريطة المكتبة: {e}")
+        for c, cl in accts:
+            try:
+                api("/tg/rdr/report", {"k": c.k, "uid": c.uid, "name": (c.me.first_name or "")[:40], "uname": c.me.username or "",
+                                       "read": c.n_read, "arch": c.n_arch, "srch": c.n_srch, "flood_until": c.flood_until,
+                                       "err": c.err, "dead": c.dead, "adm": getattr(c, "adm", None)})
+            except Exception:  # noqa
+                pass
+            await cl.disconnect()
+
+
+async def acct_loop(ctx, client, sources, primary):
+    added = 0
+    did_extra = False
+    # المجموعات والقنوات أولاً (سريعة)، ثم الملفات والبحث، ثم فهرسة البوتات الطويلة
+    for s in sorted(sources, key=lambda x: x["kind"] == "tgbot"):
+        if s["kind"] == "tgbot" and not did_extra:
+            did_extra = True
+            await lib_extra(client, ctx)
+        if ctx.left() < 60:
+            ctx.log("⏱ انتهى وقت حساب القراءة لهذا التشغيل؛ الباقي في التشغيل القادم")
+            break
+        sid, name = s["id"], s.get("name") or s["value"]
+        try:
+            if s["kind"] == "tgbot":
+                n, left, state = await crawl_bot(client, ctx, s, name)
+                ctx.n_read += n or 0
+                note = (state.get("note") or "فُهرس مؤخراً") if left is None else ("⏸ " + state.get("note", "") if left == -1 or state.get("pause_until") else (f"باقٍ {left} قسم" if left else "اكتملت الفهرسة"))
+                ctx.api("/report", {"id": sid, "ok": True, "count": n, "state": json.dumps(state, ensure_ascii=False)})
+                ctx.log(f"🤖 {name}: {n} عنصر ({note})")
+            else:
+                posts, title = await chat_posts(client, ctx, s)
+                ctx.n_read += len(posts)
+                res = ctx.send(posts, sid, title or name) if posts else {}
+                added += res.get("added", 0)
+                ctx.api("/report", {"id": sid, "ok": True, "count": len(posts), "name": title or name})
+                ctx.log(f"👤 {title or name}: {len(posts)} منشور → {res}")
+        except errors.FloodWaitError as e:
+            ctx.api("/report", {"id": sid, "ok": False, "err": f"⏸ تيليغرام طلب الانتظار {e.seconds} ثانية"})
+            ctx.log(f"⏸ FloodWait {e.seconds}s — إيقاف هذا الحساب لهذا التشغيل")
+            if e.seconds > 60:   # حصته تذهب لبقية الحسابات حتى ينتهي الانتظار
+                ctx.flood_until = int((time.time() + e.seconds) * 1000)
+            break
+        except DEAD as e:
+            ctx.dead = True
+            ctx.err = type(e).__name__
+            if primary:
+                ctx.api("/tg/status", {"ok": False, "alert": True, "err": type(e).__name__})
+            report_all(ctx, [s], "⏸ حساب القراءة متوقف")
+            break
+        except Exception as e:  # noqa
+            msg = str(e)[:180] or type(e).__name__
+            ctx.api("/report", {"id": sid, "ok": False, "err": msg})
+            ctx.log(f"❌ {name}: {msg}")
+        await asyncio.sleep(3)
+    if not did_extra and not ctx.dead and not ctx.flood_until:
+        await lib_extra(client, ctx)
+    if primary and ctx.left() > 90 and ctx.lib is not None and not ctx.dead:
+        await lib_tasks(client, ctx)
     return added
