@@ -66,6 +66,9 @@ const aliasHit = (text, al) => {
 const KEEP_DAYS = 60;
 const FIRST_DAYS = 30;
 const MAX_TEXT = 3500;
+// يزيل أنصاف الرموز التعبيرية المقطوعة (القص بـslice قد يشطر الرمز فيرفض تيليغرام النص: «must be encoded in UTF-8»)
+const wellFormed = (x) => typeof x !== 'string' ? x : (x.toWellFormed ? x.toWellFormed() : x.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')).replace(/\uFFFD/g, '');
+const tgJson = (body) => JSON.stringify(body, (k, v) => wellFormed(v));
 const FIRST_ADMIN = 'eng.feras8585@gmail.com';
 
 const SEED_SOURCES = [
@@ -542,7 +545,7 @@ export class Db {
 
   async tgApi(method, body) {
     const r = await fetch(`https://api.telegram.org/bot${this.env.TG_BOT_TOKEN}/${method}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: tgJson(body || {}) });
     return r.json().catch(() => ({}));
   }
 
@@ -1873,8 +1876,11 @@ export class Db {
 
   async chanFail(cfg, r) {
     const err = String((r && r.description) || 'فشل الإرسال').slice(0, 200);
-    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_err',?)`, JSON.stringify({ err, at: Date.now() }));
-    this.ctx.waitUntil(this.notifyAdmins('⚠️ تعذّر النشر في قناة الوظائف ' + cfg.chat + ': ' + err));
+    let prev = {}; try { prev = JSON.parse((this.one(`SELECT v FROM meta WHERE k='chan_err'`) || {}).v || '{}'); } catch (_) { /* */ }
+    const same = prev.err === err && prev.told && Date.now() - prev.told < 6 * 3600e3;
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_err',?)`, JSON.stringify({ err, at: Date.now(), told: same ? prev.told : Date.now() }));
+    // تنبيه واحد لكل خطأ كل 6 ساعات بدل رسالة مع كل محاولة
+    if (!same) this.ctx.waitUntil(this.notifyAdmins('⚠️ تعذّر النشر في قناة الوظائف ' + cfg.chat + ': ' + err));
     return { ok: false, err };
   }
 
@@ -2002,7 +2008,15 @@ export class Db {
       this._filling = !!fill;   // منشورات التعبئة القديمة لا تُرسل للمشتركين (فقط الجديد)
       for (const r of q.slice(0, room)) {
         const res = r.kind === 'tender' ? await this.chanPostTender(cfg, r, SITE) : await this.chanPostJob(cfg, r, SITE);
-        if (!res.ok) { err = res; break; }
+        if (!res.ok) {
+          // خطأ في نص هذا الإعلان بالذات (وليس في صلاحيات القناة): يُتخطّى كي لا يوقف الطابور كله
+          const d = String(res.description || res.err || '');
+          if (res.error_code === 400 && !/chat|rights|admin|not enough|forbidden|blocked/i.test(d)) {
+            this.run(`INSERT OR IGNORE INTO chan_posted(job_id,at,msg_id,skip,kind) VALUES(?,?,0,1,?)`, r.id, now, r.kind || 'job');
+            this.evAdd('chan_badmsg'); continue;
+          }
+          err = res; break;
+        }
         n++;
         if (!fill && r.posted && r.posted > now - 2 * DAY && r.posted < now) { this.evAdd('speed', '', Math.round((now - r.posted) / 60e3)); this.evAdd('speed_n'); }
       }
@@ -2175,7 +2189,7 @@ export class Db {
       await fetch(`https://api.telegram.org/bot${this.env.TG_BOT_TOKEN}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: this.env.TG_CHAT_ID, text: String(text).slice(0, 3500) }),
+        body: tgJson({ chat_id: this.env.TG_CHAT_ID, text: String(text).slice(0, 3500) }),
       });
     } catch (_) { /* تجاهل */ }
   }
