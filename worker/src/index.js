@@ -202,15 +202,25 @@ export class Db {
     this.run(`CREATE TABLE IF NOT EXISTS bot_subs (tg_id TEXT PRIMARY KEY, name TEXT, uname TEXT, specs TEXT, govs TEXT, tenders INTEGER DEFAULT 0, mode TEXT DEFAULT 'instant',
       src TEXT, created INTEGER, upd INTEGER, upd_done INTEGER DEFAULT 0, active INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0, last_sent INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, digest_day TEXT)`);
     this.run(`CREATE TABLE IF NOT EXISTS bot_q (tg_id TEXT, job_id INTEGER, at INTEGER, PRIMARY KEY(tg_id, job_id))`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS bot_q_at ON bot_q(at)`);
     for (const col of ['rights TEXT', 'doctype TEXT', 'publisher TEXT', 'arch INTEGER', 'bot_fid TEXT', 'pub_req INTEGER DEFAULT 0', 'via TEXT', 'mod_why TEXT', 'docid TEXT']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_url ON learn(url)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_mod_null ON learn(id) WHERE mod_why IS NULL AND hidden=0`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_rn ON learn(id) WHERE ftype IS NOT NULL AND rights IS NULL`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_bf ON learn(id) WHERE ftype IS NOT NULL AND arch IS NULL`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_bc ON learn(id) WHERE arch>0 AND bot_fid IS NULL AND hidden=0`);
     this.run(`CREATE TABLE IF NOT EXISTS disc (handle TEXT PRIMARY KEY, title TEXT, subs INTEGER, via TEXT, score INTEGER, job_pct INTEGER, syr_pct INTEGER, new_pct INTEGER,
       per_week REAL, last_post INTEGER, state INTEGER DEFAULT 0, found INTEGER, decided INTEGER, by TEXT, source_id INTEGER, sample TEXT, kind TEXT)`);
     for (const col of ["purpose TEXT DEFAULT 'jobs'", 'learn_pct INTEGER DEFAULT 0', 'files INTEGER DEFAULT 0', 'ar_pct INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE disc ADD COLUMN ${col}`);
     this.tryRun(`ALTER TABLE chan_review ADD COLUMN warned INTEGER DEFAULT 0`);
     this.run(`CREATE TABLE IF NOT EXISTS ev (day TEXT, k TEXT, v TEXT, n INTEGER, PRIMARY KEY(day,k,v))`);
     this.run(`CREATE TABLE IF NOT EXISTS job_ev (job_id INTEGER, k TEXT, n INTEGER, PRIMARY KEY(job_id,k))`);
+    // 3.9.3: فهارس لتخفيض القراءات (حد Cloudflare اليومي)
+    this.tryRun(`CREATE INDEX IF NOT EXISTS ev_k_day ON ev(k, day)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS chan_posted_at ON chan_posted(at)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS chan_posted_pub ON chan_posted(job_id, msg_id) WHERE skip=0 AND msg_id>0`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS chan_msgs_at ON chan_msgs(at)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS job_ev_k ON job_ev(k, n)`);
     this.run(`CREATE TABLE IF NOT EXISTS tg_links (tg_id TEXT PRIMARY KEY, email TEXT, at INTEGER, mute INTEGER DEFAULT 0)`);
     this.run(`CREATE TABLE IF NOT EXISTS tg_link_req (nonce TEXT PRIMARY KEY, email TEXT, created INTEGER)`);
     this.run(`CREATE TABLE IF NOT EXISTS kb (id INTEGER PRIMARY KEY AUTOINCREMENT, match TEXT, title TEXT, cause TEXT, fix TEXT,
@@ -387,7 +397,7 @@ export class Db {
         if (p === '/tg/libclass') return this.libClass(b);
         if (p === '/tg/libfiles') return this.libFiles(b);
         if (p === '/tg/libsearch') return b && b.results ? this.libSearchDone(b) : this.libSearchCfg(+url.searchParams.get('n') || 1);
-        if (p === '/tg/libtodo') return this.libTodo();
+        if (p === '/tg/libtodo') return this.libTodo(url.searchParams.get('mode') || '');
         if (p === '/tg/libdone') return this.libDone(b);
         if (p === '/tg/librestore') {
           const rs = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
@@ -1062,8 +1072,8 @@ export class Db {
   pubInfo(r) {
     const u = String(r.url || '');
     if (!/^https?:\/\/(t\.me|telegram\.me)\//i.test(u)) return { u, src: r.src };
-    if (!this._cmap || Date.now() - this._cmap.at > 120e3) {
-      const m = new Map(); for (const x of this.q(`SELECT job_id, msg_id FROM chan_posted WHERE skip=0 AND msg_id>0`)) m.set(x.job_id, x.msg_id);
+    if (!this._cmap || Date.now() - this._cmap.at > 30 * 60e3) {
+      const m = new Map(); for (const x of this.q(`SELECT job_id, msg_id FROM chan_posted INDEXED BY chan_posted_pub WHERE skip=0 AND msg_id>0`)) m.set(x.job_id, x.msg_id);
       this._cmap = { at: Date.now(), m, cfg: this.chanCfg() };
     }
     const mid = this._cmap.m.get(r.id), link = mid && this.chanLink(this._cmap.cfg, mid);
@@ -1451,7 +1461,8 @@ export class Db {
     if (b.sourceId && out.learn) this.run(`UPDATE sources SET learn_total = COALESCE(learn_total,0) + ? WHERE id=?`, out.learn, b.sourceId);
     if (b.sourceId && out.notjob) this.run(`UPDATE sources SET rejected = COALESCE(rejected,0) + ? WHERE id=?`, out.notjob, b.sourceId);
     this.cleanup();
-    if (out.added) this.ctx.waitUntil(this.chanFlush());   // النشر الفوري في القناة
+    // النشر في القناة: مرة كل 3 دقائق على الأكثر (كان مع كل دفعة جلب ← ملايين القراءات يومياً)
+    if (out.added && Date.now() - (this._lastFl || 0) > 180e3) { this._lastFl = Date.now(); this.ctx.waitUntil(this.chanFlush()); }
     return json(out);
   }
 
@@ -1934,18 +1945,24 @@ export class Db {
    *  الحالات: 0 بانتظار، 1 موافق، 2 مرفوض، 3 مؤرشف (5 أيام بلا قرار). الموافق عليه يُنشر حتى 14 يوماً ما دام موعده قائماً. */
   chanCands(freshDays = 3) {
     const now = Date.now(), today = new Date(now + 3 * 3600e3).toISOString().slice(0, 10);
-    const rows = this.q(`SELECT id,title,org,specs,govs,deadline,apply,src,url,text,created,posted,kind,bond,tcat,flags,untitled FROM jobs
-      WHERE hidden=0 AND (doubt=0 OR kind='tender') AND created>? AND (deadline IS NULL OR deadline='' OR deadline>=?)
-      AND id NOT IN (SELECT job_id FROM chan_posted) ORDER BY id DESC LIMIT 800`, now - Math.max(14, freshDays) * DAY, today);
-    const rev = {}; for (const x of this.q(`SELECT job_id, state FROM chan_review`)) rev[x.job_id] = x.state;
+    // 3.9.3: الفرص الحديثة فقط (+ ما وافقت عليه في المراجعة)، والمستبعَد نهائياً يُعلَّم حتى لا يُقرأ كل مرة
+    const cols = `j.id,j.title,j.org,j.specs,j.govs,j.deadline,j.apply,j.src,j.url,j.text,j.created,j.posted,j.kind,j.bond,j.tcat,j.flags,j.untitled`;
+    const rows = this.q(`SELECT ${cols} FROM jobs j WHERE j.created>? AND j.hidden=0 AND (j.doubt=0 OR j.kind='tender') AND (j.deadline IS NULL OR j.deadline='' OR j.deadline>=?)
+      AND NOT EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=j.id) ORDER BY j.id DESC LIMIT 800`, now - freshDays * DAY, today);
+    const have = new Set(rows.map(r => r.id));
+    for (const r of this.q(`SELECT ${cols} FROM chan_review rv JOIN jobs j ON j.id=rv.job_id WHERE rv.state=1 AND j.hidden=0 AND j.created>? AND (j.deadline IS NULL OR j.deadline='' OR j.deadline>=?)
+      AND NOT EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=j.id)`, now - 14 * DAY, today)) if (!have.has(r.id)) rows.push(r);
+    const rev = {};
+    if (rows.length) for (const x of this.q(`SELECT job_id, state FROM chan_review WHERE job_id IN (${rows.map(r => +r.id).join(',')})`)) rev[x.job_id] = x.state;
+    const skip = id => this.run(`INSERT OR IGNORE INTO chan_posted(job_id,at,msg_id,skip,kind) VALUES(?,?,0,1,'x')`, id, now);
     const out = []; let added = 0;
     for (const r of rows) {
       const fresh = r.created > now - freshDays * DAY, tender = r.kind === 'tender';
-      if (!this.chanSyria(r, tender ? 1 : 0)) continue;
+      if (!this.chanSyria(r, tender ? 1 : 0)) { skip(r.id); continue; }
       const fr = !tender && this.fraudy(r.text);
       const c = fr ? '⚠️ اشتباه احتيال: يطلب مالاً' + (this.chanContact(r.text) ? ' • ' + this.chanContact(r.text) : '') : this.chanContact(r.text);
       // 3.9: الإعلانات الموجّهة للإناث تمر بفلتر المحتوى قبل ذلك؛ الذكور وغير المحدد تُنشر مع وسيلة التواصل؛ المراجعة هنا لشبهة الاحتيال فقط
-      if (!tender && r.untitled) continue;   // بلا مسمى واضح لا يُنشر في القناة
+      if (!tender && r.untitled) { skip(r.id); continue; }   // بلا مسمى واضح لا يُنشر في القناة
       const needs = tender ? !this.tenderFormal(r) : !!fr;
       if (!tender && !fr && c) r.keepContact = 1;
       if (needs) {
@@ -2150,6 +2167,7 @@ export class Db {
         disable_notification: silent || i > 0, reply_markup: this.chanKb(r, origin, !silent && i === rows.length - 1) });
       if (!res.ok) { if (!n) return this.chanFail(cfg, res); break; }
       this.run(`INSERT OR REPLACE INTO chan_posted(job_id,at,msg_id,skip,kind) VALUES(?,?,?,0,'job')`, r.id, Date.now(), res.result.message_id);
+    if (this._cmap) this._cmap.m.set(r.id, res.result.message_id);
       this.chanMsg(res.result.message_id, 'job');
       this.evAdd('chan_post');
       n++;
@@ -2259,7 +2277,7 @@ export class Db {
       }
       this._filling = false;
       if (err && !n) { await this.chanFail(cfg, err); return { ok: false, err: err.description }; }
-      if (n) { this._cmap = null; this.chanDone(cfg, n + ' منشور'); }
+      if (n) this.chanDone(cfg, n + ' منشور');
       const left = q.length - n;
       if (fill) {
         fill.n = (fill.n || 0) + n;
@@ -2269,13 +2287,20 @@ export class Db {
         }
         this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_fill',?)`, JSON.stringify(fill));
       }
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_more',?)`, left > 0 && (fill || err || lastMin + n >= 12) ? '1' : '0');
       const sd = await this.subDrain(Math.max(5, 32 - n));
       if ((left > 0 && (fill || err || lastMin + n >= 12)) || sd.left > 0) { try { await this.ctx.storage.setAlarm(Date.now() + (left > 0 ? 62e3 : 5e3)); } catch (_) { /* */ } }
       return { ok: true, n, left, fill: fill ? fill.n : undefined, subs: sd };
     } finally { this._fl = 0; }
   }
 
-  async alarm() { try { await this.chanFlush(); } catch (_) { /* */ } }
+  async alarm() {
+    try {
+      // 3.9.3: المنبّه لإرسال رسائل المشتركين لا يعيد فحص القناة إلا إن بقي فيها ما يُنشر
+      if ((this.one(`SELECT v FROM meta WHERE k='chan_more'`) || {}).v === '1') await this.chanFlush();
+      else { const sd = await this.subDrain(32); if (sd.left > 0) await this.ctx.storage.setAlarm(Date.now() + 5e3); }
+    } catch (_) { /* */ }
+  }
 
   async chanPostJob(cfg, r, origin) {
     const res = await this.tgApi('sendMessage', { chat_id: cfg.chat, text: this.chanJobText(r), parse_mode: 'HTML', disable_web_page_preview: true,
@@ -2299,6 +2324,7 @@ export class Db {
         reply_markup: { inline_keyboard: [[{ text: '📲 حمّل تطبيق وظيفتي', url: `${origin}/download?from=ch` }]] } });
       if (ed.ok) {
         this.run(`INSERT OR REPLACE INTO chan_posted(job_id,at,msg_id,skip,kind,okey) VALUES(?,?,?,0,'tender',?)`, r.id, Date.now(), grp.msg_id, okey);
+        if (this._cmap) this._cmap.m.set(r.id, grp.msg_id);
         this.evAdd('chan_post');
         if (!this._filling) this.subEnqueue(r);
         return { ok: true };
@@ -2488,11 +2514,20 @@ export class Db {
   }
 
   /** مهام حساب القراءة للمكتبة في كل تشغيل */
-  libTodo() {
+  libTodo(mode = '') {
     const cfg = this.libCfg();
+    // 3.9.3: طلبات خفيفة (الإعدادات فقط، أو نسخ البوت فقط) بدل قراءة جدول الملفات كاملاً عدة مرات
+    if (mode === 'cfg') return json({ cfg });
+    const botcopy0 = () => this.q(`SELECT id, arch FROM learn INDEXED BY learn_bc WHERE arch>0 AND bot_fid IS NULL AND hidden=0 ORDER BY id DESC LIMIT 60`);
+    if (mode === 'botcopy') return json({ cfg, botcopy: botcopy0() });
     const libRe = `https://t.me/${cfg.lib}/`;
+    // المهام الثقيلة (النشر، الإزالة، الفهرس) كل 3 ساعات فقط
+    const heavyAt = +((this.one(`SELECT v FROM meta WHERE k='lib_heavy_at'`) || {}).v || 0);
+    const restore0 = (this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v;
+    const heavy = restore0 || Date.now() - heavyAt > 3 * 3600e3;
+    if (heavy) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_heavy_at',?)`, String(Date.now()));
     // تصنيف الملفات القديمة التي لم تُصنَّف بعد (مرة واحدة)
-    for (const r of this.q(`SELECT id, title, text, howto, fsize FROM learn WHERE ftype IS NOT NULL AND rights IS NULL LIMIT 400`)) {
+    for (const r of this.q(`SELECT id, title, text, howto, fsize FROM learn INDEXED BY learn_rn WHERE ftype IS NOT NULL AND rights IS NULL LIMIT 400`)) {
       const c = this.libClassify({ name: r.title, caption: r.text, howto: r.howto });
       this.run(`UPDATE learn SET rights=?, doctype=?, publisher=?, specs=CASE WHEN specs IS NULL OR specs='' THEN ? ELSE specs END WHERE id=?`, c.rights, c.doctype, c.publisher, c.specs, r.id);
     }
@@ -2504,20 +2539,20 @@ export class Db {
     }
     const pick = (sql, n, ...a) => this.q(sql + ` LIMIT ${n}`, ...a).map(r => ({ ...r, caption: this.libCaption(r) }));
     const msgOf = l => { const m = String(l || '').match(/\/(\d+)$/); return m ? +m[1] : 0; };
-    const backfill = pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, link FROM learn WHERE ftype IS NOT NULL AND arch IS NULL AND link LIKE ?`, 120, libRe + '%').map(r => ({ ...r, libmsg: msgOf(r.link) }));
-    const publish = pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, arch FROM learn WHERE rights='free' AND arch>0 AND (link NOT LIKE ? OR link IS NULL) AND hidden=0`, 40, libRe + '%');
-    const unpublish = this.q(`SELECT id, link FROM learn WHERE (rights<>'free' OR hidden IN (5,6)) AND link LIKE ? AND arch>0 LIMIT 100`, libRe + '%').map(r => ({ id: r.id, libmsg: msgOf(r.link) }));
-    const botcopy = this.q(`SELECT id, arch FROM learn WHERE arch>0 AND bot_fid IS NULL AND hidden=0 ORDER BY id DESC LIMIT 60`);
+    const backfill = pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, link FROM learn INDEXED BY learn_bf WHERE ftype IS NOT NULL AND arch IS NULL AND link LIKE ?`, 120, libRe + '%').map(r => ({ ...r, libmsg: msgOf(r.link) }));
+    const publish = heavy ? pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, arch FROM learn WHERE rights='free' AND arch>0 AND (link NOT LIKE ? OR link IS NULL) AND hidden=0`, 40, libRe + '%') : [];
+    const unpublish = heavy ? this.q(`SELECT id, link FROM learn WHERE (rights<>'free' OR hidden IN (5,6)) AND link LIKE ? AND arch>0 LIMIT 100`, libRe + '%').map(r => ({ id: r.id, libmsg: msgOf(r.link) })) : [];
+    const botcopy = botcopy0();
     // الفهرس: لكل اختصاص آخر 40 ملفاً مجانياً منشوراً
     const idx = {};
-    let free = this.q(`SELECT id, title, specs, link FROM learn WHERE rights='free' AND link LIKE ? AND hidden=0 ORDER BY id DESC LIMIT 2000`, libRe + '%');
+    let free = heavy ? this.q(`SELECT id, title, specs, link FROM learn WHERE rights='free' AND link LIKE ? AND hidden=0 ORDER BY id DESC LIMIT 2000`, libRe + '%') : [];
     const esc = x => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
     for (const s of SPECS) {
       const rows = free.filter(r => String(r.specs || '').includes(',' + s.id + ',')).slice(0, 40);
       if (rows.length) idx[s.id] = `📑 <b>فهرس ${esc(s.name)}</b> (${rows.length})\n\n` + rows.map((r, i) => `${i + 1}. <a href="${r.link}">${esc(String(r.title).slice(0, 70))}</a>`).join('\n');
     }
     const idxIds = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_idx'`) || {}).v || '{}');
-    const idxDirty = (this.one(`SELECT v FROM meta WHERE k='lib_idx_dirty'`) || {}).v === '1' || !Object.keys(idxIds).length;
+    const idxDirty = heavy && ((this.one(`SELECT v FROM meta WHERE k='lib_idx_dirty'`) || {}).v === '1' || !Object.keys(idxIds).length);
     const restore = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
     return json({ cfg, backfill, publish, unpublish, botcopy, index: idxDirty ? idx : null, idxIds, names: Object.fromEntries(SPECS.map(s => [s.id, s.name])), restore });
   }

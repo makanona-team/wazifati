@@ -911,7 +911,7 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
             pc.log(f"⚠️ مكتبة وظيفتي: {e}")
         api("/tg/status", {"ok": True, "id": pc.uid, "name": (pc.me.first_name or "") + (f" @{pc.me.username}" if pc.me.username else "") + (f" + {len(accts) - 1} مساعد" if len(accts) > 1 else "")})
         try:
-            pc.libcfg = api("/tg/libtodo").get("cfg", {})
+            pc.libcfg = api("/tg/libtodo?mode=cfg").get("cfg", {})
         except Exception:  # noqa
             pc.libcfg = {}
         try:   # إحصائيات قناتنا (قناة عامة نملكها)
@@ -1036,7 +1036,7 @@ async def acct_loop(ctx, client, sources, primary):
         await lib_tasks(client, ctx)
     if not primary and ctx.botcopy_here and ctx.left() > 90 and not ctx.dead:
         try:
-            t = ctx.api("/tg/libtodo")
+            t = ctx.api("/tg/libtodo?mode=botcopy")
             await bot_copy(client, ctx, await _archive_entity(client, ctx), t.get("botcopy", []))
         except Exception as e:  # noqa
             ctx.log(f"نسخة البوت: {e}")
