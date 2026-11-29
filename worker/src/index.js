@@ -177,6 +177,8 @@ export class Db {
     this.run(`CREATE INDEX IF NOT EXISTS jobs_url ON jobs(url)`);
     this.run(`CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created)`);
     this.run(`CREATE INDEX IF NOT EXISTS jobs_updated ON jobs(updated)`);
+    // 3.9.2: فهارس جزئية حتى لا تُقرأ الجداول كاملة في كل دفعة (حد القراءة اليومي في Cloudflare)
+    this.tryRun(`CREATE INDEX IF NOT EXISTS jobs_hay_null ON jobs(id) WHERE hay IS NULL`);
     this.run(`CREATE TABLE IF NOT EXISTS seen (url TEXT PRIMARY KEY, at INTEGER)`);
     this.run(`CREATE TABLE IF NOT EXISTS learn (
       id INTEGER PRIMARY KEY AUTOINCREMENT, k1 TEXT, url TEXT, link TEXT, title TEXT, provider TEXT, lang TEXT,
@@ -202,6 +204,7 @@ export class Db {
     this.run(`CREATE TABLE IF NOT EXISTS bot_q (tg_id TEXT, job_id INTEGER, at INTEGER, PRIMARY KEY(tg_id, job_id))`);
     for (const col of ['rights TEXT', 'doctype TEXT', 'publisher TEXT', 'arch INTEGER', 'bot_fid TEXT', 'pub_req INTEGER DEFAULT 0', 'via TEXT', 'mod_why TEXT', 'docid TEXT']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_url ON learn(url)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_mod_null ON learn(id) WHERE mod_why IS NULL AND hidden=0`);
     this.run(`CREATE TABLE IF NOT EXISTS disc (handle TEXT PRIMARY KEY, title TEXT, subs INTEGER, via TEXT, score INTEGER, job_pct INTEGER, syr_pct INTEGER, new_pct INTEGER,
       per_week REAL, last_post INTEGER, state INTEGER DEFAULT 0, found INTEGER, decided INTEGER, by TEXT, source_id INTEGER, sample TEXT, kind TEXT)`);
     for (const col of ["purpose TEXT DEFAULT 'jobs'", 'learn_pct INTEGER DEFAULT 0', 'files INTEGER DEFAULT 0', 'ar_pct INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE disc ADD COLUMN ${col}`);
@@ -1436,8 +1439,8 @@ export class Db {
       }
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('title_fix','2')`);
     }
-    if (!this._hayDone) {   // 3.9: نص البحث للفرص القديمة على دفعات سريعة
-      const hr = this.q(`SELECT id, title, org, text FROM jobs WHERE hay IS NULL ORDER BY id DESC LIMIT 400`);
+    if (!this._hayDone) {   // 3.9: نص البحث للفرص القديمة على دفعات (فهرس جزئي: لا يقرأ إلا الصفوف الناقصة)
+      const hr = this.q(`SELECT id, title, org, text FROM jobs INDEXED BY jobs_hay_null WHERE hay IS NULL LIMIT 400`);
       for (const r of hr) this.run(`UPDATE jobs SET hay=? WHERE id=?`, nrm(`${r.title} ${r.org || ''} ${String(r.text || '').slice(0, 1500)}`).slice(0, 2000), r.id);
       if (hr.length < 400) this._hayDone = true;
     }
@@ -1468,7 +1471,7 @@ export class Db {
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('cleanup',?)`, String(Date.now()));
     try { this.trustCompute(); } catch (_) { /* */ }
     // نص البحث للفرص القديمة (دفعات)
-    for (const r of this.q(`SELECT id, title, org, text FROM jobs WHERE hay IS NULL ORDER BY id DESC LIMIT 1500`)) this.run(`UPDATE jobs SET hay=? WHERE id=?`, nrm(`${r.title} ${r.org || ''} ${String(r.text || '').slice(0, 1500)}`).slice(0, 2000), r.id);
+    for (const r of this.q(`SELECT id, title, org, text FROM jobs INDEXED BY jobs_hay_null WHERE hay IS NULL LIMIT 1500`)) this.run(`UPDATE jobs SET hay=? WHERE id=?`, nrm(`${r.title} ${r.org || ''} ${String(r.text || '').slice(0, 1500)}`).slice(0, 2000), r.id);
   }
 
   share(me, b) {
@@ -2494,8 +2497,9 @@ export class Db {
       this.run(`UPDATE learn SET rights=?, doctype=?, publisher=?, specs=CASE WHEN specs IS NULL OR specs='' THEN ? ELSE specs END WHERE id=?`, c.rights, c.doctype, c.publisher, c.specs, r.id);
     }
     // 3.9: فحص الملفات القديمة بفلتر المحتوى مرة واحدة (الديني بلا مصدر موثوق ← بانتظار موافقتك)
-    for (const r of this.q(`SELECT l.id, l.title, l.text, s.relok FROM learn l LEFT JOIN sources s ON s.name=l.src WHERE l.mod_why IS NULL AND l.hidden=0 LIMIT 600`)) {
-      const mo = moderate(String(r.text || ''), { title: r.title }, { learn: 1, kw: this.modKw(), relok: !!r.relok });
+    const relokN = new Set(this.q(`SELECT name FROM sources WHERE relok=1`).map(x => x.name));
+    for (const r of this.q(`SELECT id, title, text, src FROM learn INDEXED BY learn_mod_null WHERE mod_why IS NULL AND hidden=0 LIMIT 600`)) {
+      const mo = moderate(String(r.text || ''), { title: r.title }, { learn: 1, kw: this.modKw(), relok: relokN.has(r.src) });
       this.run(`UPDATE learn SET mod_why=?, hidden=CASE WHEN ?=2 THEN 6 WHEN ?=1 THEN 5 ELSE hidden END WHERE id=?`, mo.why.join(' • ').slice(0, 200), mo.level, mo.level, r.id);
     }
     const pick = (sql, n, ...a) => this.q(sql + ` LIMIT ${n}`, ...a).map(r => ({ ...r, caption: this.libCaption(r) }));
@@ -2691,6 +2695,17 @@ export class Db {
     if (!n) this.evAdd('q0', k);
   }
   searchFind(q, what, page, per = 5) {
+    // 3.9.2: ذاكرة مؤقتة دقيقتين (البحث من المحادثات يُرسل طلباً مع كل حرف)
+    const ck = `${what}|${page}|${per}|${nrm(String(q || '')).trim()}`;
+    this._sc = this._sc || new Map();
+    const hit = this._sc.get(ck);
+    if (hit && Date.now() - hit.at < 120e3) return hit.v;
+    const v = this.searchFind0(q, what, page, per);
+    if (this._sc.size > 300) this._sc.clear();
+    this._sc.set(ck, { at: Date.now(), v });
+    return v;
+  }
+  searchFind0(q, what, page, per = 5) {
     const words = nrm(String(q || '')).split(/\s+/).filter(w => w.length >= 2).slice(0, 5);
     if (!words.length) return { total: 0, rows: [] };
     const like = words.map(() => ` AND hay LIKE ?`).join(''), args = words.map(w => `%${w}%`);
