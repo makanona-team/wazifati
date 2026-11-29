@@ -1,0 +1,33 @@
+name: اكتشاف قنوات التوظيف
+
+# أسبوعياً (الجمعة 10 صباحاً بتوقيت دمشق) أو فوراً من زر «🔎 ابحث عن قنوات جديدة الآن» في البوت.
+on:
+  schedule:
+    - cron: '7 7 * * 5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scrape
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: مكتبة حساب القراءة (telethon)
+        run: pip install -q "telethon>=1.36,<2"
+      - name: البحث والتقييم
+        env:
+          SIGN_PASS: ${{ secrets.SIGN_PASS }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          git fetch -q origin config && WZ_API=$(git show origin/config:api-url.txt | tr -d '\r\n ')
+          export WZ_API
+          export WZ_KEY=$(printf '%s' "$SIGN_PASS:wazifati-ingest" | sha256sum | cut -c1-40)
+          python3 scraper/tg_discover.py

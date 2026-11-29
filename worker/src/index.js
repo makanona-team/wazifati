@@ -4,7 +4,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.4.1';
+const VERSION = '3.5';
 const DEFAULT_FLAGS = {
   tenders: true,        // قسم المناقصات
   cv_match: true,       // السيرة الذاتية ونسبة التطابق
@@ -190,6 +190,8 @@ export class Db {
     this.run(`CREATE TABLE IF NOT EXISTS bot_subs (tg_id TEXT PRIMARY KEY, name TEXT, uname TEXT, specs TEXT, govs TEXT, tenders INTEGER DEFAULT 0, mode TEXT DEFAULT 'instant',
       src TEXT, created INTEGER, upd INTEGER, upd_done INTEGER DEFAULT 0, active INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0, last_sent INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, digest_day TEXT)`);
     this.run(`CREATE TABLE IF NOT EXISTS bot_q (tg_id TEXT, job_id INTEGER, at INTEGER, PRIMARY KEY(tg_id, job_id))`);
+    this.run(`CREATE TABLE IF NOT EXISTS disc (handle TEXT PRIMARY KEY, title TEXT, subs INTEGER, via TEXT, score INTEGER, job_pct INTEGER, syr_pct INTEGER, new_pct INTEGER,
+      per_week REAL, last_post INTEGER, state INTEGER DEFAULT 0, found INTEGER, decided INTEGER, by TEXT, source_id INTEGER, sample TEXT, kind TEXT)`);
     this.tryRun(`ALTER TABLE chan_review ADD COLUMN warned INTEGER DEFAULT 0`);
     this.run(`CREATE TABLE IF NOT EXISTS ev (day TEXT, k TEXT, v TEXT, n INTEGER, PRIMARY KEY(day,k,v))`);
     this.run(`CREATE TABLE IF NOT EXISTS job_ev (job_id INTEGER, k TEXT, n INTEGER, PRIMARY KEY(job_id,k))`);
@@ -353,6 +355,8 @@ export class Db {
         if (p === '/tg/status') return this.tgStatus(b);
         if (p === '/tg/digest') return this.digest(!!b.force);
         if (p === '/tg/channel/tick') return await this.chanTick(url.origin, false);
+        if (p === '/tg/disc/config') return json(this.discConfig());
+        if (p === '/tg/disc/report') return this.discReport(b);
         if (p === '/tg/chanviews') { for (const [id, v] of Object.entries(b.views || {})) this.run(`UPDATE chan_posted SET views=? WHERE msg_id=?`, +v || 0, +id); if (b.subs) this.evSet('chan_subs', +b.subs); return json({ ok: true }); }
         if (p === '/tg/libstats') return json({
           files: this.q(`SELECT provider, COUNT(*) n, SUM(CASE WHEN link LIKE 'https://t.me/wazifati_lib%' THEN 1 ELSE 0 END) lib FROM learn WHERE ftype IS NOT NULL GROUP BY provider`),
@@ -424,6 +428,7 @@ export class Db {
         if (p === '/admin/link-reports') return json({ reports: this.q(`SELECT skill, url, COUNT(*) AS n, MAX(created) AS last FROM link_reports GROUP BY skill, url ORDER BY last DESC LIMIT 100`) });
         if (p === '/admin/reports') return this.getReports(url);
         if (p === '/admin/channel') return json(this.chanInfo(url.origin));
+        if (p === '/admin/disc') { const st = Math.max(0, Math.min(2, +url.searchParams.get('state') || 0)); return json({ ...this.discList(st, +url.searchParams.get('page') || 0), counts: this.discCounts(), keywords: this.discKw(), requested: +((this.one(`SELECT v FROM meta WHERE k='disc_req'`) || {}).v || 0) }); }
         if (p === '/admin/channel/reviews') return json({ items: this.chanReviewList(+url.searchParams.get('state') || 0) });
         if (p === '/admin/reach') return json({ text: this.reachText(+url.searchParams.get('d') || 7), sum: this.summaryText(+url.searchParams.get('d') || 7) });
         if (p === '/admin/kb') return json({ kb: this.q(`SELECT * FROM kb ORDER BY id DESC`) });
@@ -437,6 +442,9 @@ export class Db {
         if (p === '/admin/learn/tojob') return this.learnToJob(+b.id);
         if (p === '/admin/channel') return json(this.chanSet(b));
         if (p === '/admin/channel/skip') { if (b.undo) this.run(`DELETE FROM chan_posted WHERE job_id=? AND skip=1`, +b.id); else this.run(`INSERT OR IGNORE INTO chan_posted(job_id,at,msg_id,skip) VALUES(?,?,0,1)`, +b.id, Date.now()); return json({ ok: true }); }
+        if (p === '/admin/disc/decide') return json(this.discDecide(String(b.handle || ''), Math.max(0, Math.min(3, +b.state)), me.email));
+        if (p === '/admin/disc/run') return json({ ok: true, mode: await this.discRequest() });
+        if (p === '/admin/disc/keywords') { const k = (Array.isArray(b.keywords) ? b.keywords : String(b.keywords || '').split(/[\n،,]+/)).map(x => String(x).trim()).filter(x => x.length >= 3).slice(0, 60); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('disc_kw',?)`, JSON.stringify(k)); return json({ ok: true, keywords: this.discKw() }); }
         if (p === '/admin/channel/review') return json(this.reviewSet(+b.id, b.state != null ? Math.max(0, Math.min(3, +b.state)) : (b.ok ? 1 : 2), me.email));
         if (p === '/admin/channel/post-now') return await this.chanTick(url.origin, b.reset ? 'reset' : b.tenders ? 'tenders' : b.hl ? 'hl' : 'jobs');
         if (p === '/admin/sources/purpose') { this.run(`UPDATE sources SET purpose=? WHERE id=?`, b.purpose === 'learn' ? 'learn' : 'jobs', +b.id); return json({ ok: true }); }
@@ -583,6 +591,17 @@ export class Db {
     if ((mm = text.match(/^\/start\s+(report|del)_(\d+)/))) return this.jobReport(m, +mm[2], mm[1]);
     if (/^\/start\s+apk/.test(text)) { await send('📲 هذا ملف تطبيق «وظيفتي» 👇', { reply_markup: this.botUserKb() }); const r = await this.apkSend(m.chat.id); if (r.ok) this.evAdd('bot_apk'); return; }
     const CMD = { '/stats': 's:1', '/week': 's:7', '/month': 's:30', '/funnel': 'f:7', '/channel': 'c', '/top': 'top:7', '/users': 'u', '/errors': 'e', '/sources': 'src', '/reader': 'rd', '/review': 'r:0', '/next': 'c:next', '/postnow': 'c:post', '/pause': 'c:off', '/resume': 'c:on', '/help': 'h', '/panel': 'p', '/admin': 'p' };
+    if (ad && text && !text.startsWith('/') && text !== '🛠 لوحة التحكم') {
+      const w = this.one(`SELECT v FROM meta WHERE k=?`, 'kw_wait_' + m.from.id);
+      if (w && Date.now() - +w.v < 15 * 60e3) {
+        const kw = this.discKw();
+        for (const x of text.split(/[\n،,]+/).map(y => y.trim()).filter(y => y.length >= 3)) if (!kw.includes(x)) kw.push(x);
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('disc_kw',?)`, JSON.stringify(kw.slice(0, 60)));
+        this.run(`DELETE FROM meta WHERE k=?`, 'kw_wait_' + m.from.id);
+        await send('✅ أُضيفت. ستُستخدم في البحث القادم.');
+        return this.botPanel(m.chat.id, null, 'dk', ad, m.from.id);
+      }
+    }
     if (ad && (text === '/start' || text === '🛠 لوحة التحكم' || CMD[text.split(/[\s@]/)[0]])) {
       if (text === '/start') await send('👋 أهلاً بك يا أدمن «وظيفتي».', { reply_markup: { keyboard: [[{ text: '🛠 لوحة التحكم' }]], resize_keyboard: true, is_persistent: true } });
       const v = CMD[text.split(/[\s@]/)[0]] || 'p';
@@ -617,6 +636,13 @@ export class Db {
     if (!ad || !q.message) return ans('هذه الأزرار للأدمن فقط');
     const d = String(q.data || 'p'), chat = q.message.chat.id, mid = q.message.message_id;
     let mm;
+    if ((mm = d.match(/^d([aiup]):([A-Za-z0-9_]{4,40})$/))) {   // قرار قناة مكتشفة
+      const st = { a: 1, i: 2, u: 0, p: 3 }[mm[1]];
+      this.discDecide(mm[2], st, ad.email.replace(/@.*/, ''));
+      const lbl = { 1: '✅ أُضيفت للمصادر — تُجلب كل 10 دقائق', 2: '🚫 تُجوهلت', 0: '↩ أُعيدت إلى «بانتظار قرارك»', 3: '⏸ أُوقفت' }[st];
+      await this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: String(q.message.text || '').slice(0, 3500) + `\n\n${lbl}`, disable_web_page_preview: true });
+      return ans(lbl.split(' — ')[0]);
+    }
     if ((mm = d.match(/^j([xk]):(\d+)$/))) {   // قرار بلاغ احتيال / طلب حذف
       const res = mm[1] === 'x' ? await this.jobKill(+mm[2]) : 'kept';
       const lbl = { deleted: '✅ أُخفيت الفرصة وحُذف منشورها', edited: '✅ أُخفيت وأُزيلت من منشور الجهة', hidden: '✅ أُخفيت الفرصة', kept: '✔ تُركت كما هي' }[res];
@@ -670,7 +696,39 @@ export class Db {
       const off = this.q(`SELECT name,value FROM sources WHERE auto_off=1 AND enabled=0 LIMIT 8`);
       const pend = this.q(`SELECT name,value,added_by FROM sources WHERE pending=1 LIMIT 8`);
       text = `📡 المصادر\n\nفعّالة: ${n(`SELECT COUNT(*) n FROM sources WHERE enabled=1`)}\n\n❌ تفشل: ${fail.length ? '\n' + fail.map(f => `• ${f.name || f.value}: ${String(f.last_err || '').slice(0, 60)}`).join('\n') : 'لا شيء'}\n\n⏸ أُوقفت تلقائياً: ${off.length ? off.map(f => f.name || f.value).join('، ') : 'لا شيء'}\n\n📨 مقترحة بانتظار موافقتك: ${pend.length ? '\n' + pend.map(f => `• ${f.name || f.value} (${f.added_by})`).join('\n') : 'لا شيء'}`;
-      kb = [[{ text: '🔄 تحديث', callback_data: 'src' }], back];
+      const dc = this.discCounts();
+      text += `\n\n📡 اكتشاف القنوات: بانتظار ${dc.pending} • مضافة ${dc.added} • متجاهلة ${dc.ignored}`;
+      kb = [[{ text: '🔎 ابحث عن قنوات جديدة الآن', callback_data: 'ds' }], [{ text: `📋 القنوات المكتشفة (${dc.pending} بانتظار)`, callback_data: 'dl:0:0' }], [{ text: '🔤 كلمات البحث', callback_data: 'dk' }, { text: '🔄 تحديث', callback_data: 'src' }], back];
+    } else if (k === 'ds') {
+      const mode = await this.discRequest();
+      text = mode === 'started' ? '⏳ بدأ البحث عن قنوات جديدة… ستصلك النتيجة خلال دقائق.' : '⏳ سُجّل طلب البحث، ويبدأ مع جولة حساب القراءة التالية (خلال ساعة). ستصلك النتيجة هنا.';
+      kb = [[{ text: '📡 المصادر', callback_data: 'src' }], back];
+    } else if (k === 'dl') {
+      const st = [0, 1, 2].includes(+arg) ? +arg : 0, page = Math.max(0, +v.split(':')[2] || 0);
+      const dc = this.discCounts(), L = this.discList(st, page);
+      text = `📋 القنوات المكتشفة — ${['⏳ بانتظار قرارك', '✅ المضافة', '🚫 المتجاهَلة'][st]}${L.items.length ? ` (صفحة ${page + 1})` : '\n\nالقائمة فارغة.'}`;
+      const nav = [];
+      if (page > 0) nav.push({ text: '➡ السابق', callback_data: `dl:${st}:${page - 1}` });
+      if (L.more) nav.push({ text: 'التالي ⬅', callback_data: `dl:${st}:${page + 1}` });
+      kb = [[{ text: `⏳ (${dc.pending})`, callback_data: 'dl:0:0' }, { text: `✅ (${dc.added})`, callback_data: 'dl:1:0' }, { text: `🚫 (${dc.ignored})`, callback_data: 'dl:2:0' }], ...(nav.length ? [nav] : []), [{ text: '📡 المصادر', callback_data: 'src' }]];
+      await this.botShow(chat, mid, text, kb);
+      for (const d of L.items) {
+        const bk = st === 0 ? [[{ text: '✅ أضفها', callback_data: 'da:' + d.handle }, { text: '❌ تجاهل', callback_data: 'di:' + d.handle }]]
+          : st === 1 ? [[{ text: '⏸ إيقاف', callback_data: 'dp:' + d.handle }]] : [[{ text: '↩ تراجع', callback_data: 'du:' + d.handle }, { text: '✅ أضفها', callback_data: 'da:' + d.handle }]];
+        await this.tgApi('sendMessage', { chat_id: chat, text: this.discLine(d).slice(0, 3900), disable_web_page_preview: true, reply_markup: { inline_keyboard: bk } });
+      }
+      return;
+    } else if (k === 'dk') {
+      const kw = this.discKw();
+      if (arg === 'add') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'kw_wait_' + (tgId || chat), String(Date.now())); text = '✍️ أرسل الآن كلمة البحث الجديدة (مثل: وظائف طرطوس). يمكنك إرسال عدة كلمات مفصولة بفاصلة.'; kb = [[{ text: 'إلغاء', callback_data: 'dk' }]]; }
+      else {
+        if (arg && arg.startsWith('x')) { kw.splice(+arg.slice(1), 1); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('disc_kw',?)`, JSON.stringify(kw)); }
+        this.run(`DELETE FROM meta WHERE k=?`, 'kw_wait_' + (tgId || chat));
+        text = `🔤 كلمات البحث (${kw.length}):\n` + kw.map((x, i) => `${i + 1}. ${x}`).join('\n') + '\n\nاضغط على كلمة لحذفها.';
+        const rows = [];
+        for (let i = 0; i < kw.length; i += 2) rows.push(kw.slice(i, i + 2).map((x, j) => ({ text: '✕ ' + x, callback_data: `dk:x${i + j}` })));
+        kb = [[{ text: '➕ أضف كلمة', callback_data: 'dk:add' }], ...rows.slice(0, 30), [{ text: '📡 المصادر', callback_data: 'src' }]];
+      }
     } else if (k === 'rd') {
       const tg = JSON.parse((this.one(`SELECT v FROM meta WHERE k='tg_account'`) || {}).v || 'null');
       text = !tg ? '👤 حساب القراءة غير مفعّل' : `👤 حساب القراءة: ${tg.ok ? '✅ متصل' : '⚠️ متوقف'}${tg.name ? ' (' + tg.name + ')' : ''}\nآخر تحديث: ${new Date(tg.at + 3 * 3600e3).toISOString().slice(0, 16).replace('T', ' ')}${tg.ok ? '' : '\nالسبب: ' + tg.err}`;
@@ -2064,6 +2122,121 @@ export class Db {
     } catch (_) { /* تجاهل */ }
   }
 
+  // ===== 3.5: اكتشاف قنوات التوظيف — حساب القراءة يبحث، الخادم يقيّم، الأدمن يقرر =====
+  discKw() {
+    const d = ['وظائف سوريا', 'فرص عمل سوريا', 'شواغر سوريا', 'وظائف دمشق', 'وظائف حلب', 'وظائف حمص', 'وظائف حماة', 'وظائف اللاذقية', 'وظائف طرطوس', 'وظائف دير الزور', 'وظائف الرقة', 'وظائف الحسكة', 'وظائف ادلب', 'وظائف درعا', 'وظائف السويداء', 'وظائف المنظمات سوريا', 'فرص عمل منظمات', 'مناقصات سوريا', 'توظيف سوريا', 'Syria jobs'];
+    try { const k = JSON.parse((this.one(`SELECT v FROM meta WHERE k='disc_kw'`) || {}).v || 'null'); return Array.isArray(k) && k.length ? k : d; } catch (_) { return d; }
+  }
+
+  discConfig() {
+    const known = new Set();
+    for (const s of this.q(`SELECT value, orig FROM sources`)) { for (const v of [s.value, s.orig]) { const m = String(v || '').match(/(?:t\.me\/(?:s\/)?|^@?)([A-Za-z][A-Za-z0-9_]{3,})/i); if (m) known.add(m[1].toLowerCase()); } }
+    for (const d of this.q(`SELECT handle FROM disc`)) known.add(d.handle.toLowerCase());
+    // المعرّفات المذكورة في إعلانات آخر 14 يوماً (مرتين على الأقل) ← مرشّحة
+    const cnt = {};
+    for (const r of this.q(`SELECT text FROM jobs WHERE created>? LIMIT 4000`, Date.now() - 14 * DAY)) {
+      for (const m of String(r.text || '').matchAll(/(?:^|[^\w.@])@([A-Za-z][A-Za-z0-9_]{4,31})\b|t\.me\/([A-Za-z][A-Za-z0-9_]{4,31})/g)) {
+        const h = (m[1] || m[2]).toLowerCase();
+        if (!known.has(h) && !/bot$/.test(h)) cnt[h] = (cnt[h] || 0) + 1;
+      }
+    }
+    const mentions = Object.entries(cnt).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([h]) => h);
+    const ours = this.q(`SELECT value FROM sources WHERE kind='tg' AND enabled=1 ORDER BY total DESC LIMIT 12`).map(x => x.value);
+    return { keywords: this.discKw(), known: [...known], mentions, ours, requested: +((this.one(`SELECT v FROM meta WHERE k='disc_req'`) || {}).v || 0) };
+  }
+
+  /** يقيّم قنوات مرشّحة من نصوص آخر منشوراتها (المصنّف نفسه) ثم يحفظها ويبلغ الأدمنية */
+  discReport(b) {
+    const now = Date.now();
+    let fresh = 0;
+    for (const c of (b.cands || []).slice(0, 60)) {
+      const handle = String(c.handle || '').replace(/^@/, '').slice(0, 40);
+      if (!/^[A-Za-z][A-Za-z0-9_]{3,}$/.test(handle) || this.one(`SELECT 1 FROM disc WHERE lower(handle)=lower(?)`, handle)) continue;
+      const posts = (c.posts || []).filter(p => p && p.text && String(p.text).length > 30).slice(0, 50);
+      let jobs = 0, syr = 0, abroad = 0, fresh2 = 0, sample = '';
+      for (const p of posts) {
+        const t = String(p.text);
+        const cl = classify(t, { now: new Date(), links: [] });
+        const js = jobScore(t, cl, {});
+        const isJ = (cl.isJob && js.verdict !== 'reject') || !!tenderInfo(t, cl);
+        if (!isJ) continue;
+        jobs++;
+        const g = cl.govs || [];
+        if (g.includes('abroad')) abroad++; else if (g.some(x => x !== 'unknown')) syr++;
+        const { k1, k2 } = dupKeys(cl, t);
+        if (!this.one(`SELECT 1 FROM jobs WHERE k1=? OR (?<>'' AND k2=?) LIMIT 1`, k1, k2, k2)) fresh2++;
+        if (!sample) sample = (cl.title || t.slice(0, 80)).slice(0, 90);
+      }
+      const n = posts.length || 1;
+      const dates = posts.map(p => +p.date || 0).filter(Boolean).sort((a, b2) => b2 - a);
+      const span = dates.length > 1 ? Math.max(1, (dates[0] - dates[dates.length - 1]) / (7 * DAY)) : 1;
+      const perWeek = Math.round((dates.length / span) * 10) / 10;
+      const jobPct = Math.round(100 * jobs / n), syrPct = jobs ? Math.round(100 * syr / jobs) : 0, newPct = jobs ? Math.round(100 * fresh2 / jobs) : 0;
+      const recent = dates[0] && dates[0] > now - 14 * DAY ? 1 : 0;
+      let score = Math.round(jobPct * 0.4 + syrPct * 0.25 + newPct * 0.15 + Math.min(perWeek, 20) + (recent ? 0 : -30) - (abroad > syr ? 25 : 0));
+      score = Math.max(0, Math.min(100, score));
+      this.run(`INSERT INTO disc(handle,title,subs,via,score,job_pct,syr_pct,new_pct,per_week,last_post,state,found,sample,kind) VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?,?)`,
+        handle, String(c.title || handle).slice(0, 80), +c.subs || 0, String(c.via || '').slice(0, 60), score, jobPct, syrPct, newPct, perWeek, dates[0] || 0, now, sample, c.group ? 'group' : 'channel');
+      if (score < 25) this.run(`UPDATE disc SET state=2, by='تلقائي: درجة منخفضة', decided=? WHERE handle=?`, now, handle);
+      else fresh++;
+      this.evAdd('disc_found');
+    }
+    if (b.done) {
+      this.run(`DELETE FROM meta WHERE k='disc_req'`);
+      const pend = (this.one(`SELECT COUNT(*) n FROM disc WHERE state=0`) || {}).n || 0;
+      this.ctx.waitUntil(this.notifyAdmins(`📡 انتهى البحث عن قنوات جديدة: ${b.total || 0} قناة فُحصت، ${fresh} تستحق المراجعة.\n⏳ بانتظار قرارك: ${pend}`, pend ? [[{ text: '📋 راجعها الآن', callback_data: 'dl:0:0' }]] : null));
+    }
+    return json({ ok: true, fresh });
+  }
+
+  discDecide(handle, st, by) {
+    const d = this.one(`SELECT * FROM disc WHERE lower(handle)=lower(?)`, handle);
+    if (!d) return { ok: false, err: 'غير موجودة' };
+    if (st === 1) {
+      const r = this.one(`SELECT id FROM sources WHERE lower(value)=lower(?)`, d.handle);
+      if (r) this.run(`UPDATE sources SET enabled=1, pending=0 WHERE id=?`, r.id);
+      else this.run(`INSERT INTO sources(kind,value,name,added_by,orig,nkey,pending,enabled,created,purpose) VALUES('tg',?,?,?,?,?,0,1,?,'jobs')`, d.handle, d.title || d.handle, 'اكتشاف:' + by, 'https://t.me/' + d.handle, 'tg:' + d.handle.toLowerCase(), Date.now());
+      const s = this.one(`SELECT id FROM sources WHERE lower(value)=lower(?)`, d.handle);
+      this.run(`UPDATE disc SET state=1, decided=?, by=?, source_id=? WHERE handle=?`, Date.now(), by, s ? s.id : null, d.handle);
+      this.evAdd('disc_added');
+    } else if (st === 3) {   // إيقاف قناة مضافة
+      if (d.source_id) this.run(`UPDATE sources SET enabled=0 WHERE id=?`, d.source_id);
+      this.run(`UPDATE disc SET state=2, decided=?, by=? WHERE handle=?`, Date.now(), by, d.handle);
+    } else {
+      if (st === 0 && d.source_id) this.run(`UPDATE sources SET enabled=0 WHERE id=?`, d.source_id);
+      this.run(`UPDATE disc SET state=?, decided=?, by=? WHERE handle=?`, st, Date.now(), by, d.handle);
+      if (st === 2) this.evAdd('disc_ignored');
+    }
+    return { ok: true };
+  }
+
+  discList(st, page) {
+    const rows = this.q(`SELECT d.*, s.name sname, (SELECT COUNT(*) FROM jobs j WHERE j.src=s.name AND j.created>d.decided) got FROM disc d LEFT JOIN sources s ON s.id=d.source_id
+      WHERE d.state=? ORDER BY ${st === 0 ? 'd.score DESC' : 'd.decided DESC'} LIMIT 11 OFFSET ?`, st, page * 10);
+    return { items: rows.slice(0, 10), more: rows.length > 10 };
+  }
+
+  discCounts() {
+    const c = s => (this.one(`SELECT COUNT(*) n FROM disc WHERE state=?`, s) || {}).n || 0;
+    return { pending: c(0), added: c(1), ignored: c(2) };
+  }
+
+  discLine(d) {
+    const ago = d.last_post ? Math.max(0, Math.round((Date.now() - d.last_post) / DAY)) : null;
+    return `📡 ${d.title} — @${d.handle}\nhttps://t.me/${d.handle}\n⭐ الدرجة: ${d.score}/100 • ${d.kind === 'group' ? 'مجموعة' : 'قناة'}${d.subs ? ' • 👥 ' + d.subs : ''}\n💼 وظائف ${d.job_pct}٪ • 🇸🇾 سورية ${d.syr_pct}٪ • 🆕 جديد علينا ${d.new_pct}٪\n📈 ${d.per_week} منشور/أسبوع${ago != null ? ' • آخر منشور قبل ' + (ago ? ago + ' يوم' : 'اليوم') : ''}\n🔎 اكتُشفت عبر: ${d.via || '—'}${d.sample ? '\n📝 مثال: ' + d.sample : ''}${d.state === 1 ? `\n✅ أُضيفت — جلبت ${d.got || 0} فرصة منذ إضافتها` : ''}${d.state === 2 && d.by ? '\n🚫 ' + d.by : ''}`;
+  }
+
+  /** بحث فوري: يشغّل عملية GitHub إن وُجد GH_TOKEN، وإلا يُسجَّل الطلب لجولة حساب القراءة التالية */
+  async discRequest() {
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('disc_req',?)`, String(Date.now()));
+    this.evAdd('disc_run');
+    if (!this.env.GH_TOKEN) return 'queued';
+    const r = await fetch('https://api.github.com/repos/makanona-team/wazifati/actions/workflows/tg-discover.yml/dispatches', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + this.env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'wazifati-worker', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ref: 'main' }) }).catch(() => null);
+    return r && r.status === 204 ? 'started' : 'queued';
+  }
+
   // ===== 3.3: اشتراك البوت — المنتج الأساسي: فرص اختصاصك ومحافظتك في الخاص بلا تثبيت ولا حساب =====
   botUser() { return (this.one(`SELECT v FROM meta WHERE k='tg_bot_user'`) || {}).v || 'wazifati_bot'; }
   botLink(p) { return `https://t.me/${this.botUser()}?start=${p}`; }
@@ -2536,6 +2709,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     const bs = this.subStats(days);
     return [`📈 الوصول — ${per}`,
       `🎯 مشتركو البوت: ${bs.total} (جدد ${bs.fresh}) • وصلتهم فرصة مطابقة هذا الأسبوع: ${bs.reached} • رسائل فرص: ${bs.delivered}`,
+      (() => { const f = this.evSum('disc_found', days), a = this.evSum('disc_added', days), ig = this.evSum('disc_ignored', days); const got = this.q(`SELECT d.title, (SELECT COUNT(*) FROM jobs j JOIN sources s ON s.id=d.source_id WHERE j.src=s.name AND j.created>?) n FROM disc d WHERE d.state=1 ORDER BY n DESC LIMIT 3`, since); return (f || a || ig || got.length) ? `📡 اكتشاف القنوات: فُحصت ${f} • أُضيفت ${a} • تُجوهلت ${ig}${got.length ? ' • الأكثر جلباً: ' + got.map(g => `${g.title} (${g.n})`).join('، ') : ''}` : ''; })(),
       `⬇ صفحة التحميل: ${page} زيارة${page ? ' (' + by('dl_page') + ')' : ''}`,
       `📦 تحميلات: ${apk}${apk ? ' (' + by('apk') + ')' : ''} • 🤖 ملفات من البوت: ${botf}`,
       `📲 تثبيتات جديدة: ${inst} • 👤 حسابات جديدة: ${acc}`,

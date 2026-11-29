@@ -3396,6 +3396,9 @@ public class MainActivity extends Activity {
                 ac.addView(lg, lpm(this, -1, -2, 8, 0));
             }
             l.addView(ac, lpm(this, -1, -2, 0, 8));
+            Button dsc = button(this, "📡 القنوات المكتشفة والبحث عن قنوات جديدة", true);
+            dsc.setOnClickListener(v -> adminDisc(0));
+            l.addView(dsc, lpm(this, -1, -2, 0, 8));
             boolean pendHeader = false, actHeader = false;
             for (int i = 0; i < a.length(); i++) {
                 JSONObject s = a.optJSONObject(i);
@@ -4290,6 +4293,80 @@ public class MainActivity extends Activity {
                 dh[0].dismiss(); adminChannel(); }));
             tcard.addView(tnow, lpm(this, -1, -2, 8, 0));
             l.addView(tcard);
+        });
+    }
+
+    // ===== 3.5: اكتشاف قنوات التوظيف =====
+    private void adminDisc(int state) {
+        Dialog[] dh = new Dialog[1];
+        LinearLayout l = fullDialog("📡 القنوات المكتشفة", dh);
+        l.addView(text(this, "⏳", 14, MUTED, false));
+        dh[0].show();
+        get("/admin/disc?state=" + state, r -> {
+            l.removeAllViews();
+            JSONObject cn = r.optJSONObject("counts");
+            LinearLayout top = card(this);
+            top.addView(text(this, "حساب القراءة يبحث في تيليغرام عن قنوات وظائف جديدة (أسبوعياً، أو الآن بالزر)، ويقيّم كل قناة من آخر 50 منشوراً: نسبة الوظائف، سوريا، الجديد علينا، والنشاط. لا ينضم لأي قناة.", 12, MUTED, false));
+            Button go = button(this, "🔎 ابحث عن قنوات جديدة الآن", true);
+            go.setOnClickListener(v -> post("/admin/disc/run", jo(), x -> Toast.makeText(this, "started".equals(x.optString("mode")) ? "⏳ بدأ البحث — تصلك النتيجة على البوت" : "⏳ سُجّل الطلب — يبدأ خلال ساعة مع جولة حساب القراءة", Toast.LENGTH_LONG).show()));
+            top.addView(go, lpm(this, -1, -2, 8, 0));
+            Button kw = button(this, "🔤 كلمات البحث", false);
+            kw.setOnClickListener(v -> {
+                JSONArray ka = r.optJSONArray("keywords");
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; ka != null && i < ka.length(); i++) sb.append(i > 0 ? "\n" : "").append(ka.optString(i));
+                EditText e = input("كلمة في كل سطر");
+                e.setText(sb.toString());
+                e.setMinLines(6);
+                e.setSingleLine(false);
+                new AlertDialog.Builder(this).setTitle("🔤 كلمات البحث (كلمة في كل سطر)").setView(e)
+                        .setPositiveButton("حفظ", (d2, w) -> post("/admin/disc/keywords", jo("keywords", e.getText().toString()), x -> Toast.makeText(this, "✅ حُفظت", Toast.LENGTH_SHORT).show()))
+                        .setNegativeButton("إلغاء", null).show();
+            });
+            top.addView(kw, lpm(this, -1, -2, 6, 0));
+            l.addView(top, lpm(this, -1, -2, 0, 8));
+            LinearLayout tabs = row(this);
+            String[] tn = {"⏳ بانتظار (" + (cn == null ? 0 : cn.optInt("pending")) + ")", "✅ مضافة (" + (cn == null ? 0 : cn.optInt("added")) + ")", "🚫 متجاهلة (" + (cn == null ? 0 : cn.optInt("ignored")) + ")"};
+            for (int i = 0; i < 3; i++) {
+                final int st = i;
+                TextView t = chip(this, tn[i], st == state);
+                t.setOnClickListener(v -> { dh[0].dismiss(); adminDisc(st); });
+                tabs.addView(t, weight());
+            }
+            l.addView(tabs, lpm(this, -1, -2, 0, 8));
+            JSONArray items = r.optJSONArray("items");
+            if (items == null || items.length() == 0) l.addView(text(this, "القائمة فارغة.", 14, MUTED, false));
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject o = items.optJSONObject(i);
+                if (o == null) continue;
+                final String h = str(o, "handle");
+                LinearLayout c = card(this);
+                c.addView(text(this, str(o, "title") + "  @" + h, 15, TEXT, true));
+                TextView lk = text(this, "t.me/" + h, 13, PRIMARY, false);
+                lk.setOnClickListener(v -> openUrl("https://t.me/" + h));
+                c.addView(lk);
+                c.addView(text(this, "⭐ " + o.optInt("score") + "/100" + (o.optInt("subs") > 0 ? " • 👥 " + o.optInt("subs") : "")
+                        + "\n💼 وظائف " + o.optInt("job_pct") + "٪ • 🇸🇾 سورية " + o.optInt("syr_pct") + "٪ • 🆕 جديد " + o.optInt("new_pct") + "٪"
+                        + "\n📈 " + o.optDouble("per_week") + " منشور/أسبوع • 🔎 " + str(o, "via")
+                        + (str(o, "sample").isEmpty() ? "" : "\n📝 " + str(o, "sample"))
+                        + (state == 1 ? "\n✅ جلبت " + o.optInt("got") + " فرصة منذ إضافتها" : "")
+                        + (state == 2 && !str(o, "by").isEmpty() ? "\n🚫 " + str(o, "by") : ""), 12, MUTED, false), lpm(this, -1, -2, 4, 0));
+                LinearLayout br = row(this);
+                if (state == 0 || state == 2) {
+                    Button add = button(this, "✅ أضفها", true);
+                    add.setOnClickListener(v -> post("/admin/disc/decide", jo("handle", h, "state", 1), x -> { l.removeView(c); Toast.makeText(this, "✅ أُضيفت للمصادر", Toast.LENGTH_SHORT).show(); }));
+                    br.addView(add, weight());
+                    Button ig = button(this, state == 0 ? "❌ تجاهل" : "↩ تراجع", false);
+                    ig.setOnClickListener(v -> post("/admin/disc/decide", jo("handle", h, "state", state == 0 ? 2 : 0), x -> l.removeView(c)));
+                    br.addView(ig, weight());
+                } else {
+                    Button ps = button(this, "⏸ إيقاف", false);
+                    ps.setOnClickListener(v -> post("/admin/disc/decide", jo("handle", h, "state", 3), x -> l.removeView(c)));
+                    br.addView(ps, weight());
+                }
+                c.addView(br, lpm(this, -1, -2, 8, 0));
+                l.addView(c, lpm(this, -1, -2, 0, 8));
+            }
         });
     }
 

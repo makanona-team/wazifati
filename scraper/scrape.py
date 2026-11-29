@@ -314,6 +314,15 @@ def main():
             log(f"⏸ مكتبة telethon غير مثبتة: {e}")
         except Exception as e:  # noqa
             log(f"❌ حساب القراءة: {e}")
+    if not fast:   # 3.5: طلب «ابحث عن قنوات جديدة» من البوت (حين لا يوجد مفتاح GitHub للتشغيل الفوري)
+        try:
+            if api("/tg/disc/config").get("requested"):
+                import tg_discover
+                tg_discover.main(api, log)
+        except ImportError as e:
+            log(f"⏸ اكتشاف القنوات: telethon غير مثبتة: {e}")
+        except Exception as e:  # noqa
+            log(f"❌ اكتشاف القنوات: {e}")
     api("/report", {"id": 0, "ok": True, "final": True})
     # الملخص اليومي للمطوّر بعد العاشرة مساءً بتوقيت دمشق (الخادم يمنع التكرار في اليوم نفسه)
     if datetime.now(timezone.utc).hour >= 19:
