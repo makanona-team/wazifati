@@ -1425,6 +1425,17 @@ export class Db {
 
   ingest(b) {
     const out = { added: 0, dup: 0, seen: 0, notjob: 0, old: 0, expired: 0, short: 0, learn: 0 };
+    if (!this._tfix && (this.one(`SELECT v FROM meta WHERE k='title_fix'`) || {}).v !== '2') {   // 3.9.1: إصلاح العناوين (أرقام وظّفني، «المسمى الوظيفي»، «الشاغر الوظيفي:»)
+      this._tfix = true;
+      const now = Date.now();
+      for (const r of this.q(`SELECT id, title, text, specs, kind FROM jobs WHERE created > ? AND kind='job'`, now - 30 * DAY)) {
+        const c = classify(r.text || '', { now: new Date(), learned: this.specLearned() });
+        if (c.title === r.title && !c.untitled) continue;
+        const specs = r.specs === 'other' || c.untitled ? c.specs.join(',') : r.specs;
+        this.run(`UPDATE jobs SET title=?, untitled=?, specs=?, updated=?, hay=NULL WHERE id=?`, c.title, c.untitled ? 1 : 0, specs, now, r.id);
+      }
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('title_fix','2')`);
+    }
     if (!this._hayDone) {   // 3.9: نص البحث للفرص القديمة على دفعات سريعة
       const hr = this.q(`SELECT id, title, org, text FROM jobs WHERE hay IS NULL ORDER BY id DESC LIMIT 400`);
       for (const r of hr) this.run(`UPDATE jobs SET hay=? WHERE id=?`, nrm(`${r.title} ${r.org || ''} ${String(r.text || '').slice(0, 1500)}`).slice(0, 2000), r.id);

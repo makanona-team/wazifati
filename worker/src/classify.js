@@ -30,7 +30,7 @@ function rx(list) {
 export const SPECS = [
   ['admin', 'إدارة وموارد بشرية', ['موارد بشريه', 'شؤون الموظفين', 'اداري', 'اداريه', 'مدير مكتب', 'سكرتير', 'استقبال', 'human resource', 'hr', 'admin', 'administrat', 'office manager', 'receptionist', 'secretary', 'recruit', 'تعيينات', 'ارشيف', 'مدخل بيانات', 'data entry']],
   ['finance', 'مالية ومحاسبة', ['محاسب', 'المالي', 'ماليه', 'مسؤول مالي', 'مدير مالي', 'موظف مالي', 'تدقيق', 'مدقق', 'خزينه', 'صندوق', 'finance', 'financial', 'accountant', 'accounting', 'audit', 'cashier', 'treasury', 'budget', 'payroll', 'رواتب']],
-  ['logistics', 'مشتريات ولوجستيك ومستودعات', ['مشتريات', 'لوجست', 'مستودع', 'امين مستودع', 'سلسله التوريد', 'توريد', 'نقل وشحن', 'procurement', 'logistic', 'supply chain', 'warehouse', 'storekeeper', 'store keeper', 'fleet', 'purchas', 'inventory']],
+  ['logistics', 'مشتريات ولوجستيك ومستودعات', ['مشتريات', 'شحن', 'شحن بحري', 'freight', 'shipping', 'تخليص جمركي', 'مخلص جمركي', 'customs clearance', 'لوجست', 'مستودع', 'امين مستودع', 'سلسله التوريد', 'توريد', 'نقل وشحن', 'procurement', 'logistic', 'supply chain', 'warehouse', 'storekeeper', 'store keeper', 'fleet', 'purchas', 'inventory']],
   ['meal', 'متابعة وتقييم MEAL', ['متابعه وتقييم', 'المتابعه والتقييم', 'رصد وتقييم', 'مساءله', 'جوده البرامج', 'meal', 'm&e', 'm & e', 'monitoring', 'evaluation', 'accountability', 'cfm', 'information management', 'ادارة المعلومات', 'جمع بيانات', 'enumerator', 'تحليل بيانات', 'data analyst', 'data collector', 'tpm', 'third party monitoring']],
   ['protection', 'حماية وإدارة حالة', ['حمايه', 'حمايه الطفل', 'العنف القايم', 'اداره الحاله', 'دعم نفسي', 'نفسي اجتماعي', 'اخصايي اجتماعي', 'protection', 'child protection', 'gbv', 'case manag', 'psychosocial', 'pss', 'mhpss', 'social worker', 'safeguarding', 'legal aid', 'gender']],
   ['health', 'صحة وتغذية', ['طبيب', 'طبيبه', 'ممرض', 'ممرضه', 'تمريض', 'قابله', 'صيدل', 'مخبر', 'اشعه', 'تخدير', 'صحه', 'صحي', 'تغذيه', 'مشفي', 'مستشفي', 'مستوصف', 'عياده', 'اسعاف', 'جراح', 'doctor', 'physician', 'nurse', 'midwi', 'pharmac', 'laborator', 'radiolog', 'health', 'medical', 'nutrition', 'clinic', 'hospital', 'anesthe', 'surgeon', 'paramedic', 'dentist', 'طب اسنان', 'epidemiolog', 'vaccin', 'لقاح']],
@@ -181,7 +181,7 @@ export function findApply(text, links = []) {
 
 // ===== المسمى والجهة =====
 const GENERIC_LINE = rx(['اعلان وظيفه', 'اعلان عن', 'اعلان توظيف', 'فرصه عمل', 'فرص عمل', 'شاغر وظيفي', 'وظيفه شاغره', 'وظايف شاغره', 'مطلوب للعمل', 'vacancy announcement', 'job announcement', 'job opportunity', 'job vacancy', 'we are hiring', 'hiring', 'new job', 'وظيفه جديده', 'عاجل', 'urgent', 'فرصه', 'رابط التقديم', 'للتقديم']);
-const TITLE_LABEL = /(?:^|\n)\s*[^\n\w؀-ۿ]{0,4}\s*(?:المسمي الوظيفي|المسمي|عنوان الوظيفه|اسم الوظيفه|الوظيفه|الشاغر|المنصب|position title|position|job title|title|vacancy title|vacancy|role|post)\s*[:：\-–—]\s*([^\n]{3,140})/i;
+const TITLE_LABEL = /(?:^|\n)\s*[^\n\w؀-ۿ]{0,4}\s*(?:المسمي الوظيفي|المسمي|الشاغر الوظيفي|الوظيفه الشاغره|المركز الوظيفي|عنوان الوظيفه|اسم الوظيفه|الوظيفه|الشاغر|المنصب|position title|position|job title|title|vacancy title|vacancy|role|post)\s*[:：\-–—]\s*([^\n]{3,140})/i;
 const ORG_LABEL = /(?:^|\n)\s*[^\n\w؀-ۿ]{0,4}\s*(?:اسم المنظمه|المنظمه|الجهه|الجهه المعلنه|اسم الشركه|الشركه|المؤسسه|صاحب العمل|organization|organisation|company|employer|agency|hiring organization)\s*[:：\-–—]\s*([^\n]{2,80})/i;
 const ORG_INLINE = /(?:ال)?(منظمه|جمعيه|مؤسسه|شركه|هيئه|مديريه|وزاره)\s+([^\n،,.:؛()\-–]{2,40})/;
 const ANNOUNCE = /(?:تعلن|يعلن|ترغب|تبحث|يبحث)[^\n]{0,60}?(?:عن حاجتها|عن حاجته|عن توفر|عن وجود|عن فتح باب التقديم|عن|بحاجه)\s*(?:الي|ل|لـ|لشغل)?\s*(?:شاغر|وظيفه|منصب)?\s*([^\n]{3,90}?)(?=\s+(?:في|ب|لدي|ضمن|لمشروع|للعمل)\s|[.،,\n]|$)/;
@@ -195,15 +195,25 @@ function cleanLine(s) {
     .replace(/^[\-–—:.\s]+|[\-–—:.\s]+$/g, '');
 }
 
+// 3.9.1: عنوان «المسمى الوظيفي» في سطر والقيمة في السطر التالي (مثل منشورات وظّفني)
+const TITLE_LABEL_ALONE = /^(?:المسمي الوظيفي|المسمي|الشاغر الوظيفي|الشاغر|الوظيفه الشاغره|اسم الوظيفه|عنوان الوظيفه|المنصب|المركز الوظيفي|job title|position title|position|vacancy|title)\s*[:：\-–—]?$/i;
+
 export function findTitle(text) {
   const raw = String(text);
   const n = norm(raw);
   let m = n.match(TITLE_LABEL);
-  if (m) return pickRaw(raw, n, m.index + m[0].indexOf(m[1]), m[1].length);
+  if (m) { const t = pickRaw(raw, n, m.index + m[0].indexOf(m[1]), m[1].length); if (!/^[#\d\s\-]+$/.test(t)) return t; }
   const lines = raw.split('\n');
-  for (const ln of lines.slice(0, 6)) {
+  for (let i = 0; i < Math.min(lines.length, 10); i++) {
+    if (TITLE_LABEL_ALONE.test(norm(cleanLine(lines[i])))) {
+      for (const nx of lines.slice(i + 1, i + 4)) { const c = cleanLine(nx); if (c.length >= 3 && !/^[#\d\s\-]+$/.test(c)) return shortTitle(c); }
+    }
+  }
+  for (const ln of lines.slice(0, 8)) {
     const c = cleanLine(ln);
     if (c.length < 4 || c.length > 120) continue;
+    if (/^[#\d\s\-–.]+$/.test(c)) continue;   // رقم تسلسلي للقناة (مثل 4295 في وظّفني)
+    if (TITLE_LABEL_ALONE.test(norm(c))) continue;
     if (/^https?:/i.test(c)) continue;
     const cn = norm(c);
     if (GENERIC_LINE.test(cn) && c.length < 45 && !SPECS.some(s => s.re.test(cn))) continue;
@@ -482,10 +492,11 @@ export function moderate(text, c = {}, opts = {}) {
 }
 
 // عنوان «غير واضح»: مدينة فقط، عنوان فقرة، أو كلمة عامة ← غير مصنّف
-const SECTION_TITLE = new RegExp('^(ال)?(' + ['مهام', 'المهام والمسؤوليات', 'مهام والمسؤوليات', 'المهام والمسؤوليات الرئيسية', 'المسؤوليات', 'المتطلبات', 'الشروط', 'المؤهلات', 'الخبرات', 'الوصف الوظيفي', 'وصف الوظيفة', 'المزايا', 'طريقة التقديم', 'للتقديم', 'ملاحظة', 'ملاحظات', 'التفاصيل', 'تفاصيل', 'مطلوب', 'مطلوبين', 'مطلوب للعمل', 'فرصة عمل', 'فرص عمل', 'وظيفة شاغرة', 'شاغر', 'إعلان', 'إعلان توظيف', 'عاجل', 'responsibilities', 'requirements', 'qualifications', 'duties', 'job description', 'how to apply', 'vacancy', 'job', 'jobs', 'hiring'].map(w => norm(w).replace(/^ال/, '')).join('|') + ')\\s*[:：\\-–—.]?$', 'i');
+const SECTION_TITLE = new RegExp('^(ال)?(' + ['مهام', 'المهام والمسؤوليات', 'مهام والمسؤوليات', 'المهام والمسؤوليات الرئيسية', 'المسؤوليات', 'المتطلبات', 'الشروط', 'المؤهلات', 'الخبرات', 'الوصف الوظيفي', 'وصف الوظيفة', 'المزايا', 'طريقة التقديم', 'للتقديم', 'ملاحظة', 'ملاحظات', 'التفاصيل', 'تفاصيل', 'مطلوب', 'مطلوبين', 'مطلوب للعمل', 'وظائف', 'وظيفة', 'وظائف شاغرة', 'المسمى الوظيفي', 'الشاغر الوظيفي', 'المسمى', 'اسم الوظيفة', 'فرصة عمل', 'فرص عمل', 'وظيفة شاغرة', 'شاغر', 'إعلان', 'إعلان توظيف', 'عاجل', 'responsibilities', 'requirements', 'qualifications', 'duties', 'job description', 'how to apply', 'vacancy', 'job', 'jobs', 'hiring'].map(w => norm(w).replace(/^ال/, '')).join('|') + ')\\s*[:：\\-–—.]?$', 'i');
 export function badTitle(t) {
   const n = norm(String(t || '')).replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
   if (n.length < 3) return true;
+  if (/^[\d\s]+$/.test(n)) return true;
   if (SECTION_TITLE.test(n)) return true;
   if (GOVS.some(g => n === norm(g.name) || n === norm(g.name).replace(/^ال/, ''))) return true;
   if (/^(سوريا|سوريه|syria|ريف|مدينه|محافظه)\s*\S{0,12}$/.test(n) && n.split(' ').length <= 2) return true;
