@@ -10,6 +10,7 @@ on:
 
 concurrency:
   group: tg-login-bot-${{ inputs.req }}
+  cancel-in-progress: true
 
 jobs:
   login:
@@ -17,12 +18,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: pip install -q "telethon>=1.36,<2" requests
+      - run: pip install -q "telethon>=1.36,<2" requests segno
       - name: تسجيل الدخول
         env:
           SIGN_PASS: ${{ secrets.SIGN_PASS }}
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           REQ: ${{ inputs.req }}
         run: |
           git fetch -q origin config && export WZ_API=$(git show origin/config:api-url.txt | tr -d '\r\n ')

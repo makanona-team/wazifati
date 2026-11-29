@@ -2528,7 +2528,7 @@ export class Db {
   async rdrLoginGet(k) {
     const r = this.one(`SELECT * FROM rdr WHERE k=?`, k);
     if (!r) return json({ cancel: true });
-    const out = { phone: r.phone, cancel: !!r.cancel, code: r.code || '', pass: r.pass ? await this.dec(r.pass) : '' };
+    const out = { phone: r.phone, chat: r.chat, cancel: !!r.cancel, code: r.code || '', pass: r.pass ? await this.dec(r.pass) : '' };
     if (r.code || r.pass) this.run(`UPDATE rdr SET code=NULL, pass=NULL WHERE k=?`, k);
     return json(out);
   }
@@ -2537,12 +2537,12 @@ export class Db {
     const k = String(b.k || ''), r = this.one(`SELECT * FROM rdr WHERE k=?`, k);
     if (!r || !r.chat) return json({ ok: false });
     const now = Date.now(), chat = r.chat;
-    const kbx = [[{ text: '🔁 أرسل رمزاً جديداً', callback_data: 'ac:rs:' + k }, { text: 'إلغاء', callback_data: 'ac:cx:' + k }]];
+    const kbx = [[{ text: '🔁 أرسل رمزاً جديداً', callback_data: 'ac:rs:' + k }, { text: 'إلغاء', callback_data: 'ac:cx:' + k }], [{ text: '📷 لم يصل؟ اربط بمسح QR', callback_data: 'ac:qr' }]];
     const say = (t, kb) => this.tgApi('sendMessage', { chat_id: chat, text: t, ...(kb ? { reply_markup: { inline_keyboard: kb } } : {}) });
     const wait = (w) => { for (const x of ['accode_wait_', 'acpass_wait_']) this.run(`DELETE FROM meta WHERE k=?`, x + chat); if (w) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, w + chat, k + '|' + now); };
     const st = String(b.step || '');
     this.run(`UPDATE rdr SET step=?, upd=? WHERE k=?`, st, now, k);
-    if (st === 'code') { wait('accode_wait_'); await say(`📩 أُرسل رمز الدخول إلى ${r.phone}\n${b.how ? '📍 ' + b.how + '\n' : ''}\nأرسله هنا مع مسافات بين الأرقام، مثل: 4 8 2 1 7\n(بدون المسافات يُبطله تيليغرام فوراً)\n⏳ لديك 5 دقائق`, kbx); }
+    if (st === 'code') { wait('accode_wait_'); await say(`📩 أُرسل رمز الدخول إلى ${r.phone}\n${b.how ? '📍 ' + b.how + '\n' : ''}\nأرسله هنا مع مسافات بين الأرقام، مثل: 4 8 2 1 7\n(بدون المسافات يُبطله تيليغرام فوراً)\n⏳ لديك 5 دقائق\n\nإن لم يصل خلال دقيقتين فاستعمل «📷 اربط بمسح QR».`, kbx); }
     else if (st === 'bad_code') { wait('accode_wait_'); await say('❌ الرمز غير صحيح. أرسله مجدداً بمسافات بين الأرقام.', kbx); }
     else if (st === 'pass') { wait('acpass_wait_'); await say('🔐 الحساب عليه تحقق بخطوتين.\nأرسل كلمة السر الآن، وستُحذف رسالتك فور قراءتها ولا تُحفظ.', [[{ text: 'إلغاء', callback_data: 'ac:cx:' + k }]]); }
     else if (st === 'bad_pass') { wait('acpass_wait_'); await say('❌ كلمة السر غير صحيحة. أرسلها مجدداً.', [[{ text: 'إلغاء', callback_data: 'ac:cx:' + k }]]); }
@@ -2623,14 +2623,22 @@ export class Db {
     if (op === 'add') {
       if (!owner) return { text: '⛔ إضافة حسابات القراءة للمالك فقط.', kb: [] };
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'acph_wait_' + chat, String(Date.now()));
-      return { text: '➕ إضافة حساب قراءة\n\nأرسل رقم الهاتف بالصيغة الدولية، مثل:\n+9639xxxxxxxx\n\nنصائح:\n• يفضّل أن يكون الحساب مستعملاً يوماً أو يومين قبل ربطه.\n• الحساب يبقى مستخدماً عادياً: لا يقرأ المحادثات الشخصية ولا ينضم للقنوات.', kb: [[{ text: 'إلغاء', callback_data: 'rd' }]] };
+      return { text: '➕ إضافة حساب قراءة\n\nطريقتان:\n\n📷 بمسح QR (الأضمن): اضغط الزر بالأسفل، فيصلك رمز QR هنا. امسحه من الحساب المراد ربطه: تيليغرام ← الإعدادات ← الأجهزة ← «ربط جهاز سطح المكتب». إن كان الحساب على الهاتف نفسه، افتح البوت من جهاز آخر (حاسوب أو هاتف ثانٍ) لتعرض الرمز عليه.\n\n📩 برمز الدخول: أرسل رقم الهاتف بالصيغة الدولية مثل +9639xxxxxxxx (قد لا يصل الرمز أحياناً لأن الدخول من خادم).\n\nنصائح:\n• يفضّل أن يكون الحساب مستعملاً يوماً أو يومين قبل ربطه.\n• الحساب يبقى مستخدماً عادياً: لا يقرأ المحادثات الشخصية ولا ينضم للقنوات.', kb: [[{ text: '📷 ربط بمسح QR', callback_data: 'ac:qr' }], [{ text: 'إلغاء', callback_data: 'rd' }]] };
+    }
+    if (op === 'qr' && owner) {
+      this.run(`DELETE FROM meta WHERE k=?`, 'acph_wait_' + chat);
+      this.run(`DELETE FROM rdr WHERE state<>'ok' AND phone='QR'`);
+      const k2 = 'b' + Date.now().toString(36);
+      this.run(`INSERT INTO rdr(k,phone,state,created,upd,chat,step) VALUES(?,?,?,?,?,?,?)`, k2, 'QR', 'login', Date.now(), Date.now(), String(chat), 'qr');
+      const st = await this.ghDispatch('tg-login-bot.yml', { req: k2 });
+      return { text: st === 'started' ? '⏳ جارٍ تجهيز رمز QR… يصلك هنا خلال دقيقة تقريباً، ويتجدد كل نصف دقيقة لمدة 6 دقائق.' : '❌ تعذّر بدء تسجيل الدخول.', kb: [] };
     }
     if (op === 'rs' && owner) {
       const r = this.one(`SELECT * FROM rdr WHERE k=?`, k);
       if (r && r.k.startsWith('b')) {
         this.run(`UPDATE rdr SET state='login', step='send', code=NULL, pass=NULL, cancel=0, chat=?, upd=? WHERE k=?`, String(chat), Date.now(), k);
         const st = await this.ghDispatch('tg-login-bot.yml', { req: k });
-        return { text: st === 'started' ? `⏳ جارٍ طلب رمز جديد لـ ${r.phone}…` : '❌ تعذّر بدء تسجيل الدخول.', kb: [] };
+        return { text: st === 'started' ? (r.phone === 'QR' ? '⏳ جارٍ تجهيز رمز QR جديد…' : `⏳ جارٍ طلب رمز جديد لـ ${r.phone}…`) : '❌ تعذّر بدء تسجيل الدخول.', kb: [] };
       }
     }
     if (op === 'cx' && owner) {

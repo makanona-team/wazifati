@@ -48,6 +48,52 @@ def poll(field):
     sys.exit(0)
 
 
+def bot_photo(chat, png, caption, msg_id=None):
+    import json
+    import requests
+    base = f"https://api.telegram.org/bot{os.environ.get('TG_BOT_TOKEN', '').strip()}"
+    kb = json.dumps({"inline_keyboard": [[{"text": "إلغاء", "callback_data": f"ac:cx:{REQ}"}]]})
+    if msg_id:
+        media = json.dumps({"type": "photo", "media": "attach://p", "caption": caption})
+        r = requests.post(f"{base}/editMessageMedia", data={"chat_id": chat, "message_id": msg_id, "media": media, "reply_markup": kb},
+                          files={"p": ("qr.png", png, "image/png")}, timeout=30).json()
+    else:
+        r = requests.post(f"{base}/sendPhoto", data={"chat_id": chat, "caption": caption, "reply_markup": kb},
+                          files={"photo": ("qr.png", png, "image/png")}, timeout=30).json()
+    return r["result"]["message_id"] if r.get("ok") else msg_id
+
+
+async def qr_flow(c, chat):
+    import io
+    import segno
+    qr = await c.qr_login()
+    msg_id = None
+    cap = ("📷 ربط حساب قراءة لوظيفتي\nامسح هذا الرمز من الحساب المراد ربطه:\nتيليغرام ← الإعدادات ← الأجهزة ← «ربط جهاز سطح المكتب»\n"
+           "(يتجدد كل نصف دقيقة لمدة 6 دقائق)")
+    for i in range(12):
+        if api(f"/tg/rdr/login?k={REQ}").get("cancel"):
+            return False
+        buf = io.BytesIO()
+        segno.make(qr.url, error="m").save(buf, kind="png", scale=10, border=3)
+        msg_id = bot_photo(chat, buf.getvalue(), cap + f"\n🔄 {i + 1}/12", msg_id)
+        try:
+            await qr.wait(timeout=28)
+            return True
+        except asyncio.TimeoutError:
+            await qr.recreate()
+        except errors.SessionPasswordNeededError:
+            step("pass")
+            while True:
+                pw = poll("pass")
+                try:
+                    await c.sign_in(password=pw)
+                    return True
+                except errors.PasswordHashInvalidError:
+                    step("bad_pass")
+    step("err", err="انتهت مدة رمز QR دون مسح. اضغط «🔁 حاول مجدداً».")
+    return False
+
+
 async def main():
     r = api(f"/tg/rdr/login?k={REQ}")
     phone = r.get("phone")
@@ -58,6 +104,13 @@ async def main():
                        system_version="Linux", app_version="2.8", lang_code="ar")
     await c.connect()
     try:
+        if phone == "QR":
+            if not await qr_flow(c, r.get("chat")):
+                return
+            me = await c.get_me()
+            step("ok", session=c.session.save(), uid=me.id, name=(me.first_name or "")[:40], uname=me.username or "")
+            print("✅ تم ربط الحساب بـQR")
+            return
         try:
             sent = await c.send_code_request(phone)
         except errors.PhoneNumberInvalidError:
