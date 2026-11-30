@@ -1932,12 +1932,15 @@ public class MainActivity extends Activity {
         tc.addView(text(this, "نص الإعلان", 14, MUTED, true));
         Search.Query dq = Search.parse(query);
         TextView body = text(this, "", 15, TEXT, false);
-        body.setText(Search.highlight(Store.get(this).fullText(j.id), dq, Search.HL_BG(), Search.HL_FG()));
+        // 3.9.2: الروابط والإيميلات والأرقام قابلة للضغط (كانت تُفعَّل قبل وضع النص فلا تعمل)
+        android.text.SpannableString bsp = new android.text.SpannableString(Search.highlight(Store.get(this).fullText(j.id), dq, Search.HL_BG(), Search.HL_FG()));
+        Linkify.addLinks(bsp, Linkify.WEB_URLS | Linkify.EMAIL_ADDRESSES | Linkify.PHONE_NUMBERS);
         body.setLineSpacing(0, 1.25f);
         body.setTextIsSelectable(true);
-        body.setAutoLinkMask(Linkify.WEB_URLS | Linkify.EMAIL_ADDRESSES | Linkify.PHONE_NUMBERS);
+        body.setText(bsp);
         body.setLinkTextColor(PRIMARY);
         body.setLinksClickable(true);
+        body.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         body.setPadding(0, dp(this, 6), 0, 0);
         tc.addView(body);
         l.addView(tc, textIdx, lpm(this, -1, -2, 0, 8));

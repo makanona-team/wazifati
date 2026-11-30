@@ -1,6 +1,6 @@
 // خادم «وظيفتي» على Cloudflare Workers + Durable Object (قاعدة SQLite مجانية).
 // الدخول بحساب Google فقط. أدوار: admin / user.
-import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo } from './classify.js';
+import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys } from './classify.js';
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
@@ -174,6 +174,8 @@ export class Db {
     // 3.9: فلتر المحتوى (hidden=5 بانتظار مراجعة الفلتر، 6 محجوب بالفلتر)، الوسوم، المصدر، نص البحث
     for (const col of ['mod INTEGER DEFAULT 0', 'mod_why TEXT', 'flags TEXT', 'sid INTEGER', 'hay TEXT', 'unhid INTEGER DEFAULT 0', 'untitled INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE jobs ADD COLUMN ${col}`);
     this.run(`CREATE TABLE IF NOT EXISTS flags (job_id INTEGER, email TEXT, created INTEGER, PRIMARY KEY(job_id, email))`);
+    // 3.9.9: مفاتيح تكرار عابرة للغة (رابط تقديم، رقم مرجعي، جهة+موعد+محافظة)
+    this.run(`CREATE TABLE IF NOT EXISTS job_keys (k TEXT, job_id INTEGER, at INTEGER, PRIMARY KEY(k, job_id))`);
     this.run(`CREATE INDEX IF NOT EXISTS jobs_k1 ON jobs(k1)`);
     this.run(`CREATE INDEX IF NOT EXISTS jobs_k2 ON jobs(k2)`);
     this.run(`CREATE INDEX IF NOT EXISTS jobs_url ON jobs(url)`);
@@ -1438,7 +1440,12 @@ export class Db {
     if (c.deadline && Date.parse(c.deadline) < now - 2 * DAY) { this.markSeen(url); return 'expired'; }
     const { k1, k2 } = dupKeys(c, text);
     const src = String(post.srcName || post.src || '').slice(0, 60);
-    const dup = this.one(`SELECT id, srcs FROM jobs WHERE k1=? OR (?<>'' AND k2=?) LIMIT 1`, k1, k2, k2);
+    let dup = this.one(`SELECT id, srcs FROM jobs WHERE k1=? OR (?<>'' AND k2=?) LIMIT 1`, k1, k2, k2);
+    const xk = c.isJob && !tinfo ? crossKeys(c, text) : [];
+    if (!dup && xk.length) {
+      const hit = this.one(`SELECT k.job_id id, j.srcs FROM job_keys k JOIN jobs j ON j.id=k.job_id WHERE k.k IN (${xk.map(() => '?').join(',')}) AND k.at>? LIMIT 1`, ...xk, now - 15 * DAY);
+      if (hit) { dup = hit; this.evAdd('dup_cross'); }
+    }
     this.markSeen(url);
     if (dup) {
       const srcs = (dup.srcs || '').split('\n');
@@ -1455,6 +1462,7 @@ export class Db {
       c.apply, text.slice(0, MAX_TEXT), opts.sharedBy || null, image || null, js.verdict === 'doubt' && !opts.force && !tinfo ? 1 : 0,
       tinfo ? 'tender' : 'job', tinfo ? tinfo.tcat : null, tinfo ? tinfo.bond : null, hid, mo.level, mo.why.join(' • ').slice(0, 300) || null, fl || null,
       opts.sid || null, nrm(`${c.title} ${c.org} ${text.slice(0, 1500)}`).slice(0, 2000), c.untitled ? 1 : 0);
+    if (xk.length) { const jid0 = (this.one(`SELECT id FROM jobs WHERE k1=? ORDER BY id DESC`, k1) || {}).id; if (jid0) for (const k of xk) this.run(`INSERT OR IGNORE INTO job_keys(k,job_id,at) VALUES(?,?,?)`, k, jid0, now); }
     if (hid) {
       this.evAdd(hid === 6 ? 'mod_block' : 'mod_hold', mo.female ? 'female' : mo.religious ? 'religious' : 'words');
       if (hid === 5) {
@@ -1644,6 +1652,7 @@ export class Db {
     this.run(`DELETE FROM learn WHERE created < ? AND ftype IS NOT NULL`, Date.now() - 420 * DAY);
     this.run(`DELETE FROM seen WHERE at < ?`, Date.now() - 120 * DAY);
     this.run(`DELETE FROM fixes WHERE status<>'pending' AND created < ?`, Date.now() - 30 * DAY);
+    this.run(`DELETE FROM job_keys WHERE at < ?`, Date.now() - 30 * DAY);
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('cleanup',?)`, String(Date.now()));
     if (!this.rqCfg().eco) try { this.trustCompute(); } catch (_) { /* */ }
     // نص البحث للفرص القديمة (دفعات)
@@ -2235,16 +2244,24 @@ export class Db {
     if (r.deadline) e.push(`⏳ آخر موعد: ${esc(r.deadline)}`);
     if (r.keepContact) { const c = this.chanContact(r.text); if (c) e.push(`📞 للتقديم: ${esc(c)}`); }
     if (/(^|,)ph(,|$)/.test(r.flags || '')) e.push('⚠️ تواصل هاتفي فقط — تحقّق من الجهة قبل الذهاب، ولا تدفع أي مبلغ');
-    // مقتطف قصير (3 أسطر تقريباً) من الوصف بلا تكرار العنوان
+    // 3.9.9: الوصف كاملاً داخل صندوق مطوي (يفتحه القارئ بلمسة) + رابط التطبيق
     const tn = norm(String(r.title || ''));
-    const ex = clean.split('\n').map(x => x.trim()).filter(x => x.length > 3 && norm(x) !== tn).slice(0, 3).join('\n');
-    if (ex) e.push('', esc(ex.length > 280 ? ex.slice(0, 277) + '…' : ex));
+    const body = clean.split('\n').map(x => x.trim()).filter((x, i, a) => x.length > 1 && norm(x) !== tn && !/^[^\p{L}\p{N}]*(job title|position|entity|organization|المسمي الوظيفي|المسمي|الجهه|الشاغر الوظيفي)\s*[:：]?$/iu.test(norm(x))).join('\n');
+    const tail = [];
     const site = this.srcSite(r);
-    if (site) e.push('', `🌐 المصدر: ${esc(site)}`);
+    if (site) tail.push(`🌐 المصدر: ${esc(site)}`);
+    tail.push(`📲 <a href="${SITE}/download?from=chp">حمّل تطبيق وظيفتي</a> — فرص حسب اختصاصك`);
     const tags = [...new Set([...lab(LABELS.govs, r.govs, ['unknown', 'all']).slice(0, 2).map(tag), ...specs.slice(0, 2).map(stag)])];
-    if (tags.length) e.push('', tags.join(' '));
-    e.push('', `⚠️ لا تدفع أي مبلغ مقابل وظيفة • <a href="${this.botLink('report_' + r.id)}">بلّغ عن احتيال</a>`);
-    return e.join('\n').slice(0, 3800);
+    if (tags.length) tail.push(tags.join(' '));
+    tail.push(`⚠️ لا تدفع أي مبلغ مقابل وظيفة • <a href="${this.botLink('report_' + r.id)}">بلّغ عن احتيال</a>`);
+    const fixedLen = e.join('\n').length + tail.join('\n').length + 80;
+    if (body) {
+      let raw = body, cut = false;
+      while (raw && esc(raw).length > 4000 - fixedLen) { raw = raw.slice(0, Math.floor(raw.length * 0.9)); cut = true; }
+      if (raw) e.push('', `<blockquote expandable>${esc(raw.trim())}${cut ? '\n…التتمة في صفحة الفرصة' : ''}</blockquote>`);
+    }
+    e.push('', ...tail);
+    return e.join('\n');
   }
 
   /** منشور مناقصة منفردة */

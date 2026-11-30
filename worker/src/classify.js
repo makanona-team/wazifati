@@ -560,3 +560,39 @@ export function cleanPromo(text) {
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + (tail ? '' : '');
 }
+
+// ===== 3.9.9: كشف التكرار بين اللغتين (رابط التقديم، الرقم المرجعي، الجهة+الموعد+المحافظة) =====
+const ORG_DICT = [
+  ['mercycorps', 'mercy corps', 'ميرسي كور', 'ميرسي كورب', 'ميرسيكور'], ['unicef', 'يونيسف', 'اليونيسف', 'اليونيسيف', 'يونيسيف'], ['unhcr', 'مفوضيه الامم المتحده لشوون اللاجيين', 'مفوضيه اللاجيين'],
+  ['wfp', 'world food programme', 'برنامج الاغذيه العالمي'], ['irc', 'international rescue committee', 'لجنه الانقاذ الدوليه'], ['nrc', 'norwegian refugee council', 'المجلس النرويجي للاجيين', 'المجلس النرويجي'],
+  ['drc', 'danish refugee council', 'المجلس الدنماركي للاجيين', 'المجلس الدنماركي'], ['savethechildren', 'save the children', 'انقذوا الاطفال', 'منظمه انقاذ الطفل'], ['worldvision', 'world vision', 'الرويه العالميه'],
+  ['care', 'care international', 'كير الدوليه', 'منظمه كير'], ['oxfam', 'اوكسفام'], ['medair', 'ميدير'], ['goal', 'غول', 'منظمه غول'], ['peopleinneed', 'people in need', 'الناس في حاجه', 'بيبول ان نيد'],
+  ['acted', 'اكتد'], ['concern', 'concern worldwide', 'كونسيرن'], ['iom', 'international organization for migration', 'المنظمه الدوليه للهجره'], ['undp', 'برنامج الامم المتحده الانمايي'],
+  ['unfpa', 'صندوق الامم المتحده للسكان'], ['who', 'world health organization', 'منظمه الصحه العالميه'], ['sams', 'syrian american medical society', 'الجمعيه الطبيه السوريه الامريكيه', 'الجمعيه الطبيه السوريه الاميركيه'],
+  ['violet', 'violet organization', 'منظمه بنفسج', 'بنفسج', 'فيوليت'], ['shafak', 'شفق', 'منظمه شفق'], ['ihsan', 'احسان', 'منظمه احسان'], ['malteser', 'مالطيزر', 'مالتيزر'], ['caritas', 'كاريتاس'],
+  ['islamicrelief', 'islamic relief', 'الاغاثه الاسلاميه'], ['qatarcharity', 'qatar charity', 'قطر الخيريه'], ['handinhand', 'hand in hand', 'اليد باليد', 'يدا بيد'], ['msf', 'doctors without borders', 'اطباء بلا حدود'],
+  ['icrc', 'red cross', 'الصليب الاحمر', 'اللجنه الدوليه للصليب الاحمر'], ['sarc', 'syrian arab red crescent', 'الهلال الاحمر العربي السوري', 'الهلال الاحمر'], ['ataa', 'عطاء'], ['syriarelief', 'syria relief', 'سوريا للاغاثه'],
+  ['unops', 'يونوبس'], ['unrwa', 'الاونروا', 'اونروا'], ['fao', 'منظمه الاغذيه والزراعه'], ['ocha', 'اوتشا', 'مكتب تنسيق الشوون الانسانيه'], ['solidarites', 'solidarites international', 'سوليداريتي'],
+  ['tearfund', 'تيرفند'], ['mercywithoutlimits', 'mercy without limits', 'رحمه بلا حدود'], ['relief international', 'ريليف انترناشونال', 'الاغاثه الدوليه'],
+].map(a => a.map(x => norm(x).replace(/\s+/g, ' ').trim()));
+export function orgCanon(org) {
+  const n = ' ' + norm(String(org || '')).replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  if (n.trim().length < 3) return '';
+  for (const a of ORG_DICT) if (a.some(x => n.includes(' ' + x + ' '))) return a[0];
+  return n.replace(/ (منظمه|جمعيه|شركه|موسسه|organization|organisation|org|the|international|الدوليه|syria|سوريا|سوريه|دمشق|damascus) /g, ' ').replace(/\s+/g, '').slice(0, 40);
+}
+/** مفاتيح تكرار عابرة للغة */
+export function crossKeys(c, text) {
+  const raw = String(text || ''), keys = new Set();
+  for (const u of raw.match(/https?:\/\/[^\s)>\]"']+/g) || []) {
+    if (/(t\.me|telegram|wa\.me|whatsapp|facebook|instagram|twitter|x\.com|tiktok|youtube|linkedin\.com\/company|worklink\.sy\/?$)/i.test(u)) continue;
+    // الرابط كاملاً مع معرّف الشاغر (opportunityId…)، بلا معاملات التتبّع
+    const k = u.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/#.*$/, '').replace(/([?&])(utm_[a-z]+|fbclid|gclid|s|ref|source)=[^&]*/g, '$1').replace(/[?&]+$/, '').replace(/\/+$/, '');
+    if (k.length >= 12 && k.split('/').length >= 2) keys.add('L:' + k.slice(0, 160));
+  }
+  for (const m of raw.matchAll(/(?:job\s*reference|reference\s*(?:no|number|#)?|ref\s*(?:no|number|#)|vacancy\s*(?:no|number|#)|job\s*(?:id|code)|الرقم المرجعي|رقم مرجعي|رقم الشاغر|رمز الوظيفه|رمز الوظيفة)\s*[:#.\-]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{4,30})/gi)) if (/\d/.test(m[1])) keys.add('R:' + m[1].toUpperCase());
+  const o = orgCanon(c.org);
+  const g = (c.govs || []).filter(x => x && x !== 'unknown' && x !== 'all').sort().join(',');
+  if (o && c.deadline && g) keys.add(`O:${o}|${c.deadline}|${g}`);
+  return [...keys];
+}
