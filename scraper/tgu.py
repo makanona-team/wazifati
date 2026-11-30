@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timedelta, timezone
 
 from telethon import TelegramClient, errors, functions, types
 from telethon.sessions import StringSession
@@ -1016,7 +1017,8 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
             if not (pc.libcfg or {}).get("views"):
                 raise StopIteration
             ch = await pcl.get_entity("wazifati_jobs")
-            views = {str(m.id): (m.views or 0) async for m in pcl.iter_messages(ch, limit=150) if m.views}
+            since = datetime.now(timezone.utc) - timedelta(days=7)   # 3.10.6: منشورات آخر 7 أيام فقط
+            views = {str(m.id): (m.views or 0) async for m in pcl.iter_messages(ch, limit=150) if m.views and m.date and m.date > since}
             api("/tg/chanviews", {"views": views})
         except StopIteration:
             pass

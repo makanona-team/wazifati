@@ -52,9 +52,41 @@ def http(url, data=None, headers=None, timeout=30):
             log(f"⏱ مهلة منتهية، إعادة المحاولة بمهلة أطول: {url}")
 
 
-def api(path, data=None):
+def _api(path, data=None):
     _, t = http(API + path, data, {"X-Key": KEY}, timeout=60)
     return json.loads(t)
+
+
+# 3.10.6: تقارير المصادر تُجمع وتُرسل دفعة واحدة (كانت طلباً لكل مصدر ← مئات الطلبات في الجولة)
+_REP = []
+
+
+def flush_reports():
+    global _REP
+    if not _REP:
+        return
+    batch, _REP = _REP, []
+    try:
+        _api("/report/batch", {"items": batch})
+    except Exception:  # noqa — احتياط: فردياً
+        for b in batch:
+            try:
+                _api("/report", b)
+            except Exception:  # noqa
+                pass
+
+
+def api(path, data=None):
+    if path == "/report" and isinstance(data, dict):
+        _REP.append(data)
+        if data.get("final") or len(_REP) >= 40:
+            flush_reports()
+        return {"ok": True}
+    return _api(path, data)
+
+
+import atexit  # noqa: E402
+atexit.register(flush_reports)
 
 
 # ---------- HTML إلى نص ----------
