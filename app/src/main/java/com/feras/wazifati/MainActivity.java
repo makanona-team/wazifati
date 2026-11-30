@@ -1456,6 +1456,8 @@ public class MainActivity extends Activity {
             int dx = deadlineRank(x), dy = deadlineRank(y);
             return dx != dy ? Integer.compare(dx, dy) : Long.compare(y.posted, x.posted);
         });
+        // 3.9.1: المنتهية بعد السارية دائماً (مع الحفاظ على الترتيب المختار داخل كل مجموعة)
+        expiredLast(out); expiredLast(rest);
         adapter.q = sq;
         int matched = out.size();
         if (!rest.isEmpty()) {
@@ -1468,6 +1470,13 @@ public class MainActivity extends Activity {
         adapter.set(out);
         if (!sq.isEmpty()) countLabel.setText("🔎 " + matched + " نتيجة لـ «" + query + "»" + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + " • من أصل " + all.size() + " فرصة");
         else countLabel.setText(matched + (tenderMode ? " مناقصة" : " فرصة") + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + (all.size() != out.size() ? " من أصل " + all.size() : ""));
+    }
+
+    private static void expiredLast(List<Store.Job> l) {
+        ArrayList<Store.Job> live = new ArrayList<>(), exp = new ArrayList<>();
+        for (Store.Job j : l) (Store.expired(j) ? exp : live).add(j);
+        if (exp.isEmpty()) return;
+        l.clear(); l.addAll(live); l.addAll(exp);
     }
 
     /** 3.9: «الأحدث»: يوماً بيوم، وداخل اليوم الموثوق أولاً ثم الأعلى ثقة ثم الأحدث. */
@@ -1483,7 +1492,9 @@ public class MainActivity extends Activity {
     }
 
     private String sortMode() {
-        String m = Store.p(this).getString("sort", "recent");
+        // 3.9.1: «الأنسب لي» هو الافتراضي (مرة واحدة لكل المستخدمين)؛ بلا سيرة ذاتية يرجع إلى «الأحدث»
+        if (!Store.p(this).getBoolean("sort_v391", false)) Store.p(this).edit().putString("sort", "match").putBoolean("sort_v391", true).apply();
+        String m = Store.p(this).getString("sort", "match");
         if (m.equals("match") && (tenderMode || !Match.enabled(this))) return "recent";
         return m;
     }
