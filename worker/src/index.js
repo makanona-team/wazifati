@@ -511,7 +511,7 @@ export class Db {
         if (p === '/tg/libsearch') return b && b.results ? this.libSearchDone(b) : this.libSearchCfg(+url.searchParams.get('n') || 1);
         if (p === '/tg/libtodo') return this.libTodo(url.searchParams.get('mode') || '');
         if (p === '/tg/libdone') return this.libDone(b);
-        if (p === '/tg/libgroup') return b && (b.posted || b.dropped || b.hidden != null) ? this.libGroupDone(b) : json(await this.libGroupTasks());
+        if (p === '/tg/libgroup') return b && (b.posted || b.dropped || b.topics || b.hidden != null) ? this.libGroupDone(b) : json(await this.libGroupTasks());
         if (p === '/tg/librestore') {
           const rs = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
           if (!rs) return json({ items: [] });
@@ -3154,10 +3154,11 @@ export class Db {
   focusBots() { return this.q(`SELECT name, value FROM sources WHERE kind='tgbot' AND enabled=1`).flatMap(r => [r.name, r.value]).filter(Boolean); }
   libGroup() { return (this.one(`SELECT v FROM meta WHERE k='lib_group'`) || {}).v || 'wazifati_library'; }
   /** ينشئ موضوع المجموعة إن لم يوجد (Bot API) ويعيد رقمه */
-  async topicThread(key) {
+  async topicThread(key, noBot) {
     const g = this.libGroup();
     const t = this.one(`SELECT thread FROM lib_topics WHERE key=? AND chat=?`, key, g);
     if (t && t.thread) return t.thread;
+    if (noBot) return 0;
     const colors = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
     const r = await this.tgApi('createForumTopic', { chat_id: '@' + g, name: this.topicTitle(key), icon_color: colors[Math.abs([...key].reduce((a, c) => a + c.charCodeAt(0), 0)) % colors.length] });
     if (!r.ok) {
@@ -3190,24 +3191,28 @@ export class Db {
     const rows = full ? this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 ORDER BY id LIMIT 5000`)
       : this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL ORDER BY (provider IN (${ph})) DESC, id LIMIT 400`, ...bots);
     if (full) this.run(`DELETE FROM meta WHERE k='lib_regroup'`);
+    // إن تعذّر على البوت إنشاء موضوع، يُنشئه حساب القراءة (need) ثم يُعاد الطلب
+    const need = new Map(); let botFail = false;
     for (const r of rows) {
       if (out.length >= 150) break;
       const tk = this.topicFor(r);
       if (!tk) { if (r.gmsg) drop0.push({ id: r.id, gmsg: r.gmsg }); continue; }
       if (r.gmsg && r.gtopic === tk) continue;
-      const th = await this.topicThread(tk);
-      if (!th) break;
+      const th = await this.topicThread(tk, botFail);
+      if (!th) { botFail = true; if (need.size < 30) need.set(tk, this.topicTitle(tk)); continue; }
       out.push({ id: r.id, arch: r.arch, thread: th, topic: tk, old: r.gmsg || 0, caption: this.libCaption(r) });
     }
     // ما يجب حذفه من المجموعة: صار محمياً/محجوباً/مخفياً
     const drop = [...drop0.slice(0, 100), ...(full || (this.one(`SELECT v FROM meta WHERE k='lib_dropchk'`) || {}).v !== this.dayDm() ? (this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_dropchk',?)`, this.dayDm()), this.q(`SELECT id, gmsg FROM learn INDEXED BY learn_gm WHERE gmsg>0 AND (rights<>'free' OR hidden<>0 OR nolib=1) LIMIT 100`)) : [])];
     const hide = (this.one(`SELECT v FROM meta WHERE k='lib_group_hidden'`) || {}).v !== g && +((this.one(`SELECT v FROM meta WHERE k='lib_group_hide_try'`) || {}).v || 0) < Date.now() - DAY;
     const left = (this.one(`SELECT COUNT(*) n FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL`) || {}).n || 0;
-    return { group: g, post: out, drop, hide: hide ? 1 : 0, left, focus: this.libFocus() ? 1 : 0 };
+    return { group: g, post: out, drop, hide: hide ? 1 : 0, left, focus: this.libFocus() ? 1 : 0, need: [...need].map(([key, title]) => ({ key, title })), err: botFail ? (this.one(`SELECT v FROM meta WHERE k='lib_group_err'`) || {}).v || '' : '' };
   }
   async libGroupDone(b) {
     const g = this.libGroup();
     let n = 0;
+    for (const x of b.topics || []) if (x.key && +x.thread) { this.run(`INSERT OR REPLACE INTO lib_topics(key,title,thread,chat,n,dirty,created) VALUES(?,?,?,?,0,1,?)`, String(x.key), this.topicTitle(String(x.key)), +x.thread, g, Date.now()); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_home_dirty','1')`); this.evAdd('lib_topic', 'rdr'); }
+    if ((b.topics || []).length) return json({ ok: true });
     for (const x of b.posted || []) {
       this.run(`UPDATE learn SET gmsg=?, gtopic=?, link=? WHERE id=?`, +x.gmsg, String(x.topic), `https://t.me/${g}/${+x.gmsg}`, +x.id);
       this.run(`UPDATE lib_topics SET dirty=1 WHERE key=?`, String(x.topic)); n++;

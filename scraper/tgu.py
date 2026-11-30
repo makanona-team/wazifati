@@ -824,13 +824,43 @@ async def lib_group(client, ctx, arch, media_of):
         ctx.log(f"مجموعة المكتبة: {e}")
         return
     g = t.get("group")
-    if not g or (not t.get("post") and not t.get("drop") and not t.get("hide")):
+    if not g or (not t.get("post") and not t.get("drop") and not t.get("hide") and not t.get("need")):
+        if g and t.get("left"):
+            ctx.log(f"📂 مكتبة @{g}: لا مهام جاهزة • بقي {t.get('left')}")
         return
     try:
         ent = await client.get_entity(g)
     except Exception as e:  # noqa
         ctx.log(f"⚠️ مجموعة المكتبة @{g} غير متاحة لحساب القراءة: {e}")
         return
+    # البوت لم يستطع إنشاء المواضيع ← ينشئها حساب القراءة (مشرف) ثم نعيد طلب المهام
+    if t.get("need"):
+        if t.get("err"):
+            ctx.log(f"ℹ️ البوت لم ينشئ المواضيع ({t['err'][:120]}) — ينشئها حساب القراءة")
+        made = []
+        for x in t["need"]:
+            try:
+                rid = int.from_bytes(os.urandom(8), "big", signed=True)
+                Req = getattr(functions.channels, "CreateForumTopicRequest", None)
+                if Req:
+                    up = await client(Req(channel=ent, title=x["title"][:128], random_id=rid))
+                else:
+                    up = await client(functions.messages.CreateForumTopicRequest(peer=ent, title=x["title"][:128], random_id=rid))
+                tid = next((u.message.id for u in getattr(up, "updates", []) if getattr(getattr(u, "message", None), "id", None)), 0)
+                if tid:
+                    made.append({"key": x["key"], "thread": tid})
+                await asyncio.sleep(1.5)
+            except Exception as e:  # noqa
+                ctx.log(f"⚠️ تعذّر إنشاء موضوع «{x['title']}»: {type(e).__name__}: {str(e)[:120]}")
+                break
+        if made:
+            ctx.api("/tg/libgroup", {"topics": made})
+            ctx.log(f"🗂 أُنشئ {len(made)} موضوعاً في @{g}")
+            try:
+                t = ctx.api("/tg/libgroup")
+            except Exception:  # noqa
+                pass
+    miss = 0
     done = {"posted": [], "dropped": []}
     try:
         if t.get("hide"):
@@ -853,6 +883,7 @@ async def lib_group(client, ctx, arch, media_of):
                 break
             m = await media_of(arch, r["arch"])
             if not m:
+                miss += 1
                 continue
             gm = await client.send_file(ent, m.media, caption=r.get("caption", ""), parse_mode="html", reply_to=r["thread"], silent=True)
             done["posted"].append({"id": r["id"], "gmsg": gm.id, "topic": r["topic"]})
@@ -872,7 +903,7 @@ async def lib_group(client, ctx, arch, media_of):
         ctx.log(f"مجموعة المكتبة: {e}")
     finally:
         n_ok = getattr(ctx, "_g_n", 0) + len(done["posted"])
-        ctx.log(f"📂 مكتبة @{g}: نُقل {n_ok} ملفاً في هذه الجولة • بقي {max(0, int(t.get('left', 0)) - n_ok)}" + (" • 🎯 التركيز على البوتات" if t.get("focus") else ""))
+        ctx.log(f"📂 مكتبة @{g}: مهام {len(t.get('post', []))} • نُقل {n_ok} ملفاً • بقي {max(0, int(t.get('left', 0)) - n_ok)}" + (f" • ⚠️ {miss} غير موجود في الأرشيف" if miss else "") + (" • 🎯 التركيز على البوتات" if t.get("focus") else ""))
         if done["posted"] or done["dropped"] or "hidden" in done:
             try:
                 ctx.api("/tg/libgroup", done)
