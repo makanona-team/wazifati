@@ -2,6 +2,7 @@
 """جالب «وظيفتي»: يقرأ المصادر من الخادم، يجلب الإعلانات الجديدة ويرسلها للخادم ليصنّفها ويحفظها.
 يعمل كل ساعة على GitHub Actions. مكتبة بايثون القياسية فقط.
 """
+import hashlib
 import html
 import json
 import os
@@ -257,9 +258,9 @@ def main():
         sys.exit(1)
     fast = os.environ.get("WZ_FAST") == "1"   # الجلب السريع كل 10 دقائق: القنوات العامة والمواقع فقط
     try:   # 3.9.4: حماية القراءات من البوت (اقتصادي / تجميد / إيقاف الجلب السريع)
-        rq = api("/tg/rq")
+        rq = api("/tg/rq?fast=1" if fast else "/tg/rq")
         if fast and not rq.get("fast", True):
-            log("⏸ الجلب السريع متوقف من «🧯 القراءات» في البوت")
+            log(f"⏸ الجلب السريع: ليس دوره الآن ({rq.get('why', '')})")
             return
         if not rq.get("scrape", True):
             log("🧊 الجلب مجمّد مؤقتاً من «🧯 القراءات» في البوت")
@@ -302,11 +303,15 @@ def main():
                 posts, _ = site(value)
             else:
                 continue
-            res = send(posts, sid, name) if posts else {}
+            # 3.9.5: لا يُرسل للخادم إلا الجديد منذ آخر جولة (بصمات آخر الروابط المرسلة لكل مصدر)
+            prev = set((s.get("mark") or "").split(","))
+            marks = [hashlib.md5(str(p.get("url") or p.get("text", "")[:200]).encode()).hexdigest()[:8] for p in posts]
+            new = [p for p, m in zip(posts, marks) if m not in prev]
+            res = send(new, sid, name) if new else {}
             added = res.get("added", 0)
             added_all += added
-            api("/report", {"id": sid, "ok": True, "count": len(posts), "name": name})
-            log(f"✅ {name} ({kind}): {len(posts)} منشور → {res}")
+            api("/report", {"id": sid, "ok": True, "count": len(posts), "name": name, "mark": ",".join(marks[:300])})
+            log(f"✅ {name} ({kind}): {len(posts)} منشور ({len(new)} جديد) → {res}")
         except urllib.error.HTTPError as e:
             api("/report", {"id": sid, "ok": False, "err": f"HTTP {e.code}"})
             log(f"❌ {name}: HTTP {e.code}")

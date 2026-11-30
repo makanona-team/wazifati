@@ -239,7 +239,7 @@ export class Db {
     this.tryRun(`ALTER TABLE sources ADD COLUMN purpose TEXT DEFAULT 'jobs'`);
     this.tryRun(`ALTER TABLE sources ADD COLUMN learn_total INTEGER DEFAULT 0`);
     this.tryRun(`ALTER TABLE sources ADD COLUMN state TEXT`);
-    for (const col of ['trust REAL', 'relok INTEGER DEFAULT 0', 'tn INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE sources ADD COLUMN ${col}`);
+    for (const col of ['trust REAL', 'relok INTEGER DEFAULT 0', 'tn INTEGER DEFAULT 0', 'mark TEXT']) this.tryRun(`ALTER TABLE sources ADD COLUMN ${col}`);
     this.run(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`);
     this.run(`CREATE TABLE IF NOT EXISTS accounts (
       email TEXT PRIMARY KEY, name TEXT, photo TEXT, role TEXT DEFAULT 'user', status TEXT DEFAULT 'active',
@@ -382,13 +382,45 @@ export class Db {
   rqCfg() {
     if (!this._rq || Date.now() - this._rq.at > 30e3) {
       let v = {}; try { v = JSON.parse((this.one(`SELECT v FROM meta WHERE k='rq'`) || {}).v || '{}'); } catch (_) { /* */ }
-      this._rq = { at: Date.now(), v: { mode: 'normal', fastOff: 0, freezeUntil: 0, auto: 1, ecoUntil: 0, ...v } };
+      this._rq = { at: Date.now(), v: { mode: 'normal', fastOff: 0, freezeUntil: 0, auto: 1, ecoUntil: 0, iv: 'auto', stopped: 0, ...v } };
     }
     const v = this._rq.v, now = Date.now();
-    return { ...v, eco: v.mode === 'eco' || v.ecoUntil > now, frozen: v.freezeUntil > now };
+    return { ...v, eco: v.mode === 'eco' || v.ecoUntil > now, frozen: v.freezeUntil > now || !!v.stopped };
+  }
+  /** 3.9.5: المتوقع لنهاية اليوم (UTC) من قراءات اليوم */
+  readsProj() {
+    const d = new Date(), frac = Math.max(2 / 24, (d.getUTCHours() * 60 + d.getUTCMinutes()) / 1440);
+    return Math.round(100 * this.readsToday().n / 5e6 / frac);
+  }
+  /** فترة الجلب السريع: يدوية (10/20/30/60) أو تلقائية حسب المتوقع (<40% 10، <60% 20، <75% 30، <90% 60، وإلا توقف) */
+  fastIv() {
+    const c = this.rqCfg();
+    if (c.frozen) return { iv: 0, why: c.stopped ? 'إيقاف يدوي' : 'تجميد' };
+    if (c.fastOff) return { iv: 60, why: 'الجلب السريع موقوف يدوياً' };
+    const pr = this.readsProj();
+    let iv = c.iv !== 'auto' ? +c.iv : pr < 40 ? 10 : pr < 60 ? 20 : pr < 75 ? 30 : pr < 90 ? 60 : 0;
+    if (c.eco && iv && iv < 30) iv = 30;
+    return { iv, pr, why: c.iv !== 'auto' ? 'يدوي' : `تلقائي: المتوقع ${pr}%` };
+  }
+  /** يسأله الجالب في بداية كل جولة: هل حان دوري؟ */
+  rqGate(fast) {
+    const c = this.rqCfg(), f = this.fastIv(), now = Date.now();
+    // إشعار عند تغيّر الفترة التلقائية
+    const prev = (this.one(`SELECT v FROM meta WHERE k='fast_iv'`) || {}).v;
+    if (prev !== String(f.iv)) {
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('fast_iv',?)`, String(f.iv));
+      if (prev != null && c.iv === 'auto' && !c.frozen) this.ctx.waitUntil(this.notifyAdmins(`⏱ الجلب السريع صار ${f.iv ? (f.iv >= 60 ? 'كل ساعة (الجلب الساعي فقط)' : 'كل ' + f.iv + ' دقيقة') : 'متوقفاً'} — ${f.why}\nالتحكم: 🛠 لوحة التحكم ← 🧯 القراءات`));
+    }
+    if (c.frozen) return json({ fast: false, scrape: false, frozen: true, why: f.why });
+    if (!fast) return json({ fast: true, scrape: true, iv: f.iv });
+    if (!f.iv || f.iv >= 60) return json({ fast: false, scrape: true, iv: f.iv, why: f.why });
+    const last = +((this.one(`SELECT v FROM meta WHERE k='fast_last'`) || {}).v || 0);
+    if (now - last < f.iv * 60e3 - 90e3) return json({ fast: false, scrape: true, iv: f.iv, why: `الدور بعد ${Math.ceil((last + f.iv * 60e3 - now) / 60e3)} دقيقة` });
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('fast_last',?)`, String(now));
+    return json({ fast: true, scrape: true, iv: f.iv });
   }
   rqSet(patch) {
-    const cur = this.rqCfg(); const v = { mode: cur.mode, fastOff: cur.fastOff, freezeUntil: cur.freezeUntil, auto: cur.auto, ecoUntil: cur.ecoUntil, ...patch };
+    const cur = this.rqCfg(); const v = { mode: cur.mode, fastOff: cur.fastOff, freezeUntil: cur.freezeUntil, auto: cur.auto, ecoUntil: cur.ecoUntil, iv: cur.iv, stopped: cur.stopped, ...patch };
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('rq',?)`, JSON.stringify(v)); this._rq = null;
   }
   utcDay() { return new Date().toISOString().slice(0, 10); }
@@ -457,7 +489,7 @@ export class Db {
         if (p === '/tg/secret') { this.run(`INSERT OR REPLACE INTO tg_secret(k,v,at) VALUES(?,?,?)`, String(b.k || 'session'), String(b.v || ''), Date.now()); return json({ ok: true }); }
         if (p === '/tg/status') return this.tgStatus(b);
         if (p === '/tg/rdr/pool') return this.rdrPool();
-        if (p === '/tg/rq') { const c = this.rqCfg(); return json({ fast: !(c.fastOff || c.eco || c.frozen), scrape: !c.frozen, eco: c.eco, frozen: c.frozen }); }
+        if (p === '/tg/rq') return this.rqGate(url.searchParams.get('fast') === '1');
         if (p === '/tg/rdr/report') return this.rdrReport(b);
         if (p === '/tg/rdr/login' && req.method === 'GET') return this.rdrLoginGet(url.searchParams.get('k') || '');
         if (p === '/tg/rdr/login') return this.rdrLoginStep(b);
@@ -906,6 +938,9 @@ export class Db {
         if (arg === 'z') this.rqSet({ freezeUntil: now + (+v.split(':')[2] || 1) * H });
         if (arg === 'u') this.rqSet({ freezeUntil: 0 });
         if (arg === 'a') this.rqSet({ auto: this.rqCfg().auto ? 0 : 1 });
+        if (arg === 'i') this.rqSet({ iv: ['auto', '10', '20', '30', '60'].includes(v.split(':')[2]) ? v.split(':')[2] : 'auto', fastOff: 0 });
+        if (arg === 'x') { this.rqSet({ stopped: 1 }); this.evAdd('rq_stop'); }
+        if (arg === 'r') this.rqSet({ stopped: 0, freezeUntil: 0 });
       }
       await this.readsFlush(true);
       const c = this.rqCfg(), rd = this.readsToday(), pct = Math.round(100 * rd.n / 5e6);
@@ -916,10 +951,12 @@ export class Db {
       text = `🧯 القراءات (حد Cloudflare المجاني: 5 ملايين صف يومياً، يُصفَّر 3:00 فجراً)\n\nاليوم: ${(rd.n / 1e6).toFixed(2)} مليون (${pct}%)\n${bar}\n\nحسب الجزء (اليوم):\n` +
         (by.map(x => `• ${this.readTagName(x.v)}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'} (${Math.round(100 * x.n / tot)}%)`).join('\n') || 'لا قراءات مسجّلة بعد.') +
         (days.length > 1 ? '\n\nآخر الأيام:\n' + days.map(d => `• ${d.day.slice(5)}: ${(d.n / 1e6).toFixed(2)} م`).join('\n') : '') +
-        `\n\nالوضع: ${c.frozen ? `🧊 مجمّد حتى ${hm(c.freezeUntil)}` : c.eco ? '🟡 اقتصادي' + (c.mode !== 'eco' && c.ecoUntil > now ? ' (تلقائي حتى 3:00)' : '') : '🟢 عادي'}\nالجلب السريع (كل 10 دقائق): ${c.fastOff || c.eco || c.frozen ? '⏸ متوقف' : '▶️ يعمل'}\nالحماية التلقائية عند 80%: ${c.auto ? '✅ مفعّلة' : '⬜ معطّلة'}\n\n` +
+        `\n\nالمتوقع لنهاية اليوم: ${this.readsProj()}%\nالوضع: ${c.stopped ? '⛔ متوقف يدوياً حتى تضغط «تشغيل»' : c.frozen ? `🧊 مجمّد حتى ${hm(c.freezeUntil)}` : c.eco ? '🟡 اقتصادي' + (c.mode !== 'eco' && c.ecoUntil > now ? ' (تلقائي حتى 3:00)' : '') : '🟢 عادي'}\n⏱ الجلب السريع الآن: ${(() => { const f = this.fastIv(); return (f.iv ? (f.iv >= 60 ? 'كل ساعة (الساعي فقط)' : 'كل ' + f.iv + ' دقيقة') : 'متوقف') + ' (' + f.why + ')'; })()}\nالجدول التلقائي: أقل من 40% ← 10 د • 40–60% ← 20 • 60–75% ← 30 • 75–90% ← 60 • 90%+ ← توقف\nالحماية التلقائية عند 80%: ${c.auto ? '✅ مفعّلة' : '⬜ معطّلة'}\n\n` +
         `🟡 الاقتصادي: يوقف الجلب السريع والبحث التلقائي عن الملفات، والنشر في القناة كل 10 دقائق بدل 3، ومهام المكتبة كل 8 ساعات.\n🧊 التجميد: يوقف الجلب ومهام المكتبة والنشر في القناة كلياً للمدة المختارة؛ التطبيق والبوت يبقيان يعملان.\n\nتحذير تلقائي يصلك عند 50% و75% و90%.`;
-      kb = ad.owner ? [[{ text: (c.eco ? '' : '• ') + '🟢 عادي', callback_data: 'rq:n' }, { text: (c.mode === 'eco' ? '• ' : '') + '🟡 اقتصادي', callback_data: 'rq:e' }],
-        [{ text: c.fastOff ? '▶️ شغّل الجلب السريع' : '⏸ أوقف الجلب السريع', callback_data: 'rq:f' }],
+      const ivb = (x, t) => ({ text: (String(c.iv) === x ? '• ' : '') + t, callback_data: 'rq:i:' + x });
+      kb = ad.owner ? [[ivb('auto', '🤖 تلقائي'), ivb('10', '10د'), ivb('20', '20د'), ivb('30', '30د'), ivb('60', '60د')],
+        [c.stopped ? { text: '▶️ تشغيل', callback_data: 'rq:r' } : { text: '⛔ إيقاف كل الجلب', callback_data: 'rq:x' }],
+        [{ text: (c.eco ? '' : '• ') + '🟢 عادي', callback_data: 'rq:n' }, { text: (c.mode === 'eco' ? '• ' : '') + '🟡 اقتصادي', callback_data: 'rq:e' }],
         [{ text: '🧊 تجميد ساعة', callback_data: 'rq:z:1' }, { text: '3 ساعات', callback_data: 'rq:z:3' }, { text: '6 ساعات', callback_data: 'rq:z:6' }],
         ...(c.frozen ? [[{ text: '❄️ إلغاء التجميد', callback_data: 'rq:u' }]] : []),
         [{ text: c.auto ? '🤖 أوقف الحماية التلقائية' : '🤖 فعّل الحماية التلقائية', callback_data: 'rq:a' }],
@@ -1572,7 +1609,7 @@ export class Db {
   cleanup() {
     this._tag = 'cleanup';
     const last = +((this.one(`SELECT v FROM meta WHERE k='cleanup'`) || {}).v || 0);
-    if (Date.now() - last < 6 * 3600e3) return;
+    if (Date.now() - last < 20 * 3600e3) return;   // 3.9.5: مرة يومياً (كان كل 6 ساعات)
     this.run(`DELETE FROM jobs WHERE created < ?`, Date.now() - KEEP_DAYS * DAY);
     this.run(`DELETE FROM learn WHERE created < ? AND ftype IS NULL`, Date.now() - 150 * DAY);
     this.run(`DELETE FROM learn WHERE created < ? AND ftype IS NOT NULL`, Date.now() - 420 * DAY);
@@ -1706,6 +1743,7 @@ export class Db {
       else this.run(`UPDATE sources SET kind=?, value=?, nkey=? WHERE id=?`, kind, value, nk, id);
     }
     if (b.state != null) this.run(`UPDATE sources SET state=? WHERE id=?`, String(b.state).slice(0, 20000), id);
+    if (b.mark != null) this.run(`UPDATE sources SET mark=? WHERE id=?`, String(b.mark).slice(0, 4000), id);
     if (b.name) this.run(`UPDATE sources SET name=? WHERE id=? AND (name=value OR name=orig OR name='' OR name IS NULL)`, String(b.name).slice(0, 60), id);
     if (b.ok) this.run(`UPDATE sources SET last_try=?, last_ok=?, last_err=NULL, last_count=?, fail_since=NULL WHERE id=?`, Date.now(), Date.now(), +b.count || 0, id);
     else this.run(`UPDATE sources SET last_try=?, last_err=?, fail_since=COALESCE(fail_since, ?) WHERE id=?`, Date.now(), String(b.err || 'خطأ').slice(0, 200), Date.now(), id);
@@ -2046,9 +2084,16 @@ export class Db {
     const now = Date.now(), today = new Date(now + 3 * 3600e3).toISOString().slice(0, 10);
     // 3.9.3: الفرص الحديثة فقط (+ ما وافقت عليه في المراجعة)، والمستبعَد نهائياً يُعلَّم حتى لا يُقرأ كل مرة
     const cols = `j.id,j.title,j.org,j.specs,j.govs,j.deadline,j.apply,j.src,j.url,j.text,j.created,j.posted,j.kind,j.bond,j.tcat,j.flags,j.untitled`;
-    const rows = this.q(`SELECT ${cols} FROM jobs j WHERE j.created>? AND j.hidden=0 AND (j.doubt=0 OR j.kind='tender') AND (j.deadline IS NULL OR j.deadline='' OR j.deadline>=?)
-      AND NOT EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=j.id) ORDER BY j.id DESC LIMIT 800`, now - freshDays * DAY, today);
+    // 3.9.5: «علامة آخر فحص»: الجديد بعد آخر فحص فقط + ما بقي صالحاً ولم يُنشر بعد (طابور) + ما وافقت عليه
+    const hw = +((this.one(`SELECT v FROM meta WHERE k='chan_hw'`) || {}).v || 0);
+    let pend = []; try { pend = JSON.parse((this.one(`SELECT v FROM meta WHERE k='chan_pend'`) || {}).v || '[]'); } catch (_) { /* */ }
+    const rows = this.q(`SELECT ${cols} FROM jobs j WHERE j.id>? AND j.created>? AND j.hidden=0 AND (j.doubt=0 OR j.kind='tender') AND (j.deadline IS NULL OR j.deadline='' OR j.deadline>=?)
+      AND NOT EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=j.id) ORDER BY j.id DESC LIMIT 800`, hw, now - freshDays * DAY, today);
+    const maxId = (this.one(`SELECT MAX(id) m FROM jobs`) || {}).m || hw;
     const have = new Set(rows.map(r => r.id));
+    const pendIds = pend.map(Number).filter(id => id > 0 && !have.has(id)).slice(0, 400);
+    if (pendIds.length) for (const r of this.q(`SELECT ${cols} FROM jobs j WHERE j.id IN (${pendIds.join(',')}) AND j.hidden=0 AND (j.deadline IS NULL OR j.deadline='' OR j.deadline>=?)
+      AND NOT EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=j.id)`, today)) { rows.push(r); have.add(r.id); }
     for (const r of this.q(`SELECT ${cols} FROM chan_review rv JOIN jobs j ON j.id=rv.job_id WHERE rv.state=1 AND j.hidden=0 AND j.created>? AND (j.deadline IS NULL OR j.deadline='' OR j.deadline>=?)
       AND NOT EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=j.id)`, now - 14 * DAY, today)) if (!have.has(r.id)) rows.push(r);
     const rev = {};
@@ -2071,6 +2116,8 @@ export class Db {
       } else if (rev[r.id] === 2 || rev[r.id] === 3 || !fresh) continue;
       out.push(r);
     }
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_hw',?)`, String(maxId));
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_pend',?)`, JSON.stringify(out.map(r => r.id).slice(0, 400)));
     return { out, added };
   }
 
@@ -2462,6 +2509,7 @@ export class Db {
     this.run(`DELETE FROM meta WHERE k IN ('apk_pin','chan_err')`);
     this._cmap = null;
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_fill',?)`, JSON.stringify({ on: 1, at: Date.now(), n: 0 }));
+    this.run(`DELETE FROM meta WHERE k IN ('chan_hw','chan_pend')`);   // إعادة التعبئة تفحص آخر 7 أيام من جديد
     let pin = '';
     try { pin = await this.apkPin(cfg); } catch (e) { pin = String(e); }
     const fl = await this.chanFlush();
