@@ -1012,10 +1012,14 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
             pc.libcfg = api("/tg/libtodo?mode=cfg").get("cfg", {})
         except Exception:  # noqa
             pc.libcfg = {}
-        try:   # إحصائيات قناتنا (قناة عامة نملكها)
+        try:   # إحصائيات قناتنا (قناة عامة نملكها) — مرة كل ساعة (3.10.5)
+            if not (pc.libcfg or {}).get("views"):
+                raise StopIteration
             ch = await pcl.get_entity("wazifati_jobs")
             views = {str(m.id): (m.views or 0) async for m in pcl.iter_messages(ch, limit=150) if m.views}
             api("/tg/chanviews", {"views": views})
+        except StopIteration:
+            pass
         except Exception as e:  # noqa
             pc.log(f"تعذّر جلب مشاهدات القناة: {e}")
         # صلاحيات الحسابات المساعدة: من لا يستطيع النشر في الأرشيف والمكتبة يقرأ فقط (بلا أرشفة)

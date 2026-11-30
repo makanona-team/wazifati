@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.10.4';
+const VERSION = '3.10.5';
 // 3.10.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -157,7 +157,7 @@ export class Db {
     this.ctx = ctx;
     this.env = env;
     this.sql = ctx.storage.sql;
-    ctx.blockConcurrencyWhile(async () => ALS.run({ tag: 'boot' }, () => this.init()));
+    ctx.blockConcurrencyWhile(async () => ALS.run({ tag: 'boot', sub: 'boot' }, () => this.init()));
   }
   /** 3.10.3: إنشاء الجداول والترحيلات مرة واحدة لكل تغيير في كودها (لا مع كل استيقاظ للخادم) */
   init() {
@@ -169,7 +169,8 @@ export class Db {
   }
 
   // 3.9.4: عدّاد القراءات (Cloudflare يحسب الصفوف المقروءة؛ الحد المجاني 5 ملايين يومياً للحساب)
-  rr(c) { const n = (c && c.rowsRead) || 0; if (n) { this._rmap = this._rmap || {}; const st = ALS.getStore(); const t = (st && st.tag) || this._tag || 'other'; this._rmap[t] = (this._rmap[t] || 0) + n; } }
+  rr(c) { const n = (c && c.rowsRead) || 0; if (n) { this._rmap = this._rmap || {}; const st = ALS.getStore(); const t = (st && st.tag) || this._tag || 'other'; this._rmap[t] = (this._rmap[t] || 0) + n;
+    const sb = (st && st.sub) || t; this._smap = this._smap || {}; this._smap[sb] = (this._smap[sb] || 0) + n; } }
   q(query, ...b) { const c = this.sql.exec(query, ...b); const r = c.toArray(); this.rr(c); return r; }
   one(query, ...b) { return this.q(query, ...b)[0]; }
   run(query, ...b) { const c = this.sql.exec(query, ...b); this.rr(c); }
@@ -225,6 +226,7 @@ export class Db {
     this.run(`CREATE TABLE IF NOT EXISTS lib_secs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, title TEXT, bot TEXT, n INTEGER DEFAULT 0, map TEXT, auto TEXT, asked INTEGER DEFAULT 0, created INTEGER)`);
     this.run(`CREATE TABLE IF NOT EXISTS lib_topics (key TEXT PRIMARY KEY, title TEXT, thread INTEGER, chat TEXT, idx_msg INTEGER, n INTEGER DEFAULT 0, dirty INTEGER DEFAULT 1, created INTEGER)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS chan_review_st ON chan_review(state, at)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS chan_posted_msg ON chan_posted(msg_id)`);   // 3.10.5: تحديث المشاهدات كان يمسح الجدول لكل منشور
     this.tryRun(`CREATE INDEX IF NOT EXISTS seen_at ON seen(at)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS job_keys_at ON job_keys(at)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_created ON learn(created)`);
@@ -387,7 +389,7 @@ export class Db {
   async fetch(req) {
     const url = new URL(req.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
-    return ALS.run({ tag: this.readTag(p) }, async () => {
+    return ALS.run({ tag: this.readTag(p), sub: p.slice(0, 30) }, async () => {
       try {
         return await this.fetch0(req, url, p);
       } finally { try { await this.readsFlush(); } catch (_) { /* */ } }
@@ -417,7 +419,7 @@ export class Db {
   /** 3.9.5: المتوقع لنهاية اليوم (UTC) من قراءات اليوم */
   readsProj() {
     const d = new Date(), frac = Math.max(2 / 24, (d.getUTCHours() * 60 + d.getUTCMinutes()) / 1440);
-    return Math.round(100 * this.readsToday().n / 5e6 / frac);
+    return Math.round(100 * this.readsEff() / 5e6 / frac);
   }
   /** فترة الجلب السريع: يدوية (10/20/30/60) أو تلقائية حسب المتوقع (<40% 10، <60% 20، <75% 30، <90% 60، وإلا توقف) */
   fastIv() {
@@ -451,6 +453,39 @@ export class Db {
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('rq',?)`, JSON.stringify(v)); this._rq = null;
   }
   utcDay() { return new Date().toISOString().slice(0, 10); }
+  /** القراءات الفعلية: الأكبر بين عدّادنا ورقم Cloudflare نفسه (إن وُجد مفتاح التحليلات) */
+  readsEff() { const rd = this.readsToday(), cf = this._cf && this._cf.d === this.utcDay() ? this._cf.n : 0; return Math.max(rd.n, cf); }
+  /** 3.10.5: رقم Cloudflare الحقيقي عبر GraphQL كل 10 دقائق (يحتاج سرّين: CF_API_TOKEN بصلاحية Account Analytics Read، وCF_ACCOUNT_ID) */
+  async cfReads(force) {
+    if (!this.env.CF_API_TOKEN || !this.env.CF_ACCOUNT_ID) return null;
+    if (!this._cf) { try { this._cf = JSON.parse((this.one(`SELECT v FROM meta WHERE k='cf_reads'`) || {}).v || 'null'); } catch (_) { /* */ } }
+    if (!force && this._cf && Date.now() - (this._cf.at || 0) < 10 * 60e3) return this._cf;
+    if (this._cfBusy) return this._cf; this._cfBusy = 1;
+    const day = this.utcDay();
+    const Q = [
+      `durableObjectsPeriodicGroups(limit: 10000, filter: {date: "${day}"}) { sum { rowsRead } }`,
+      `durableObjectsPeriodicGroups(limit: 10000, filter: {date: "${day}"}) { sum { sqlRowsRead } }`,
+      `durableObjectsInvocationsAdaptiveGroups(limit: 10000, filter: {date: "${day}"}) { sum { rowsRead } }`,
+    ];
+    let err = '';
+    try {
+      for (const q of Q) {
+        const r = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers: { Authorization: 'Bearer ' + this.env.CF_API_TOKEN, 'content-type': 'application/json' },
+          body: JSON.stringify({ query: `{ viewer { accounts(filter: {accountTag: "${this.env.CF_ACCOUNT_ID}"}) { ${q} } } }` }) });
+        const j = await r.json().catch(() => ({}));
+        if (j.errors && j.errors.length) { err = String(j.errors[0].message || '').slice(0, 160); continue; }
+        const acc = (((j.data || {}).viewer || {}).accounts || [])[0] || {};
+        const rows = Object.values(acc)[0] || [];
+        const n = rows.reduce((a, x) => a + (+(Object.values(x.sum || {})[0]) || 0), 0);
+        this._cf = { d: day, n, at: Date.now(), err: '' };
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('cf_reads',?)`, JSON.stringify(this._cf));
+        return this._cf;
+      }
+      this._cf = { ...(this._cf || {}), at: Date.now(), err };
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('cf_reads',?)`, JSON.stringify(this._cf));
+    } finally { this._cfBusy = 0; }
+    return this._cf;
+  }
   utcResetIn() { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d.getTime(); }
   readsToday() {
     if (!this._rday || this._rday.d !== this.utcDay()) {
@@ -469,15 +504,23 @@ export class Db {
     if (!tot) return;
     const st0 = ALS.getStore(), prevTag = st0 && st0.tag; if (st0) st0.tag = 'meter';
     for (const [t, n] of Object.entries(m)) this.evAdd('rr', t, n);
+    const sm = this._smap || {}; this._smap = null;
+    for (const [t, n] of Object.entries(sm)) if (n >= 50) this.evAdd('rs', t, n);   // 3.10.5: تفصيل حسب العملية
     const rd = this.readsToday(); rd.n += tot;
-    const LIM = 5e6, pct = Math.round(100 * rd.n / LIM);
+    this.ctx.waitUntil(this.cfReads().catch(() => {}));
+    const LIM = 5e6, pct = Math.round(100 * this.readsEff() / LIM);
     const cfg = this.rqCfg();
     // تحذير عند 50% و75% و90%؛ والحماية التلقائية عند 80% حتى منتصف الليل UTC
-    const lvl = pct >= 90 ? 3 : pct >= 75 ? 2 : pct >= 50 ? 1 : 0;
+    // 3.10.5: صمّام أمان: 85% ← تجميد حتى 3:00 فجراً (لا يتوقف التطبيق والبوت أبداً)
+    if (pct >= 85 && cfg.auto && !(cfg.freezeUntil > now)) {
+      this.rqSet({ freezeUntil: this.utcResetIn() });
+      this.ctx.waitUntil(this.notifyAdmins(`🧊 القراءات ${pct}% — جمّدتُ الجلب والقناة والمكتبة تلقائياً حتى 3:00 فجراً حتى لا يتوقف التطبيق والبوت.\nللإلغاء: 🛠 لوحة التحكم ← 🧯 القراءات ← «❄️ إلغاء التجميد»`));
+    }
+    const lvl = pct >= 90 ? 3 : pct >= 70 ? 2 : pct >= 50 ? 1 : 0;
     if (lvl > (rd.w || 0)) {
       rd.w = lvl;
       let auto = '';
-      if (pct >= 80 && cfg.auto && !cfg.eco) { this.rqSet({ ecoUntil: this.utcResetIn() }); auto = '\n\n🟡 فعّلت «الوضع الاقتصادي» تلقائياً حتى 3:00 فجراً (تصفير العداد).'; }
+      if (pct >= 70 && cfg.auto && !cfg.eco) { this.rqSet({ ecoUntil: this.utcResetIn() }); auto = '\n\n🟡 فعّلت «الوضع الاقتصادي» تلقائياً حتى 3:00 فجراً (تصفير العداد).'; }
       const top = Object.entries(this.evBy('rr', 1).reduce((o, x) => (o[x.v] = x.n, o), {})).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([t, n]) => `${this.readTagName(t)} ${Math.round(100 * n / Math.max(1, rd.n))}%`).join(' • ');
       this.ctx.waitUntil(this.notifyAdmins(`${lvl === 3 ? '🔴' : lvl === 2 ? '🟠' : '🟡'} القراءات اليوم ${pct}% من الحد المجاني (${(rd.n / 1e6).toFixed(2)} مليون من 5)\n${top}${auto}\n\nالتحكم: 🛠 لوحة التحكم ← 🧯 القراءات`));
     }
@@ -537,7 +580,7 @@ export class Db {
           return json({ items: this.q(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, arch FROM learn WHERE rights='free' AND arch>0 AND hidden=0 AND (link IS NULL OR link NOT LIKE ?) LIMIT 60`, `https://t.me/${rs.to}/%`).map(r => ({ ...r, caption: this.libCaption(r) })) });
         }
         if (p === '/tg/disc/report') return this.discReport(b);
-        if (p === '/tg/chanviews') { for (const [id, v] of Object.entries(b.views || {})) this.run(`UPDATE chan_posted SET views=? WHERE msg_id=?`, +v || 0, +id); if (b.subs) this.evSet('chan_subs', +b.subs); return json({ ok: true }); }
+        if (p === '/tg/chanviews') { for (const [id, v] of Object.entries(b.views || {}).slice(0, 200)) this.run(`UPDATE chan_posted SET views=? WHERE msg_id=? AND COALESCE(views,-1)<>?`, +v || 0, +id, +v || 0); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_views_at',?)`, String(Date.now())); if (b.subs) this.evSet('chan_subs', +b.subs); return json({ ok: true }); }
         if (p === '/tg/libstats') return json({
           files: this.q(`SELECT provider, COUNT(*) n, SUM(CASE WHEN link LIKE 'https://t.me/wazifati_lib%' THEN 1 ELSE 0 END) lib FROM learn WHERE ftype IS NOT NULL GROUP BY provider`),
           sample: this.q(`SELECT title, link, url FROM learn WHERE ftype IS NOT NULL ORDER BY id DESC LIMIT 3`),
@@ -985,16 +1028,22 @@ export class Db {
         if (arg === 'r') this.rqSet({ stopped: 0, freezeUntil: 0 });
       }
       await this.readsFlush(true);
-      const c = this.rqCfg(), rd = this.readsToday(), pct = Math.round(100 * rd.n / 5e6);
+      try { await this.cfReads(arg === 'cf'); } catch (_) { /* */ }
+      const c = this.rqCfg(), rd = this.readsToday(), eff = this.readsEff(), pct = Math.round(100 * eff / 5e6);
+      const cf = this._cf && this._cf.d === this.utcDay() ? this._cf : null;
+      const subs = this.evBy('rs', 1).slice(0, 7);
       const by = this.evBy('rr', 1), tot = by.reduce((a, x) => a + x.n, 0) || 1;
       const days = this.q(`SELECT day, SUM(n) n FROM ev WHERE k='rr' AND day>? GROUP BY day ORDER BY day DESC`, this.dayDm(7));
       const hm = t => new Date(t + 3 * H).toISOString().slice(11, 16);
       const bar = '▰'.repeat(Math.min(10, Math.round(pct / 10))) + '▱'.repeat(Math.max(0, 10 - Math.round(pct / 10)));
-      text = `🧯 القراءات (حد Cloudflare المجاني: 5 ملايين صف يومياً، يُصفَّر 3:00 فجراً)\n\nاليوم: ${(rd.n / 1e6).toFixed(2)} مليون (${pct}%)\n${bar}\n\nحسب الجزء (اليوم):\n` +
+      text = `🧯 القراءات (حد Cloudflare المجاني: 5 ملايين صف يومياً، يُصفَّر 3:00 فجراً)\n\nاليوم: ${(eff / 1e6).toFixed(2)} مليون (${pct}%)\n${bar}\n` +
+        (cf ? `📡 رقم Cloudflare: ${(cf.n / 1e6).toFixed(2)} م • عدّادنا: ${(rd.n / 1e6).toFixed(2)} م` : this.env.CF_API_TOKEN ? `⚠️ تعذّر رقم Cloudflare: ${(this._cf || {}).err || '…'}` : `ℹ️ العدّاد التقريبي (لرقم Cloudflare الدقيق أضف مفتاح التحليلات)`) +
+        `\n\nحسب الجزء (اليوم):\n` +
         (by.map(x => `• ${this.readTagName(x.v)}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'} (${Math.round(100 * x.n / tot)}%)`).join('\n') || 'لا قراءات مسجّلة بعد.') +
+        (subs.length ? '\n\n🔬 أعلى العمليات:\n' + subs.map(x => `• ${x.v}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'}`).join('\n') : '') +
         (days.length > 1 ? '\n\nآخر الأيام:\n' + days.map(d => `• ${d.day.slice(5)}: ${(d.n / 1e6).toFixed(2)} م`).join('\n') : '') +
         `\n\nالمتوقع لنهاية اليوم: ${this.readsProj()}%\nالوضع: ${c.stopped ? '⛔ متوقف يدوياً حتى تضغط «تشغيل»' : c.frozen ? `🧊 مجمّد حتى ${hm(c.freezeUntil)}` : c.eco ? '🟡 اقتصادي' + (c.mode !== 'eco' && c.ecoUntil > now ? ' (تلقائي حتى 3:00)' : '') : '🟢 عادي'}\n⏱ الجلب السريع الآن: ${(() => { const f = this.fastIv(); return (f.iv ? (f.iv >= 60 ? 'كل ساعة (الساعي فقط)' : 'كل ' + f.iv + ' دقيقة') : 'متوقف') + ' (' + f.why + ')'; })()}\nالجدول التلقائي: أقل من 40% ← 10 د • 40–60% ← 20 • 60–75% ← 30 • 75–90% ← 60 • 90%+ ← توقف\nالحماية التلقائية عند 80%: ${c.auto ? '✅ مفعّلة' : '⬜ معطّلة'}\n\n` +
-        `🟡 الاقتصادي: يوقف الجلب السريع والبحث التلقائي عن الملفات، والنشر في القناة كل 10 دقائق بدل 3، ومهام المكتبة كل 8 ساعات.\n🧊 التجميد: يوقف الجلب ومهام المكتبة والنشر في القناة كلياً للمدة المختارة؛ التطبيق والبوت يبقيان يعملان.\n\nتحذير تلقائي يصلك عند 50% و75% و90%.`;
+        `🟡 الاقتصادي: يوقف الجلب السريع والبحث التلقائي عن الملفات، والنشر في القناة كل 10 دقائق بدل 3، ومهام المكتبة كل 8 ساعات.\n🧊 التجميد: يوقف الجلب ومهام المكتبة والنشر في القناة كلياً للمدة المختارة؛ التطبيق والبوت يبقيان يعملان.\n\nتحذير عند 50% • 🟡 اقتصادي تلقائي عند 70% • 🧊 تجميد تلقائي عند 85% حتى 3:00 فجراً.`;
       const ivb = (x, t) => ({ text: (String(c.iv) === x ? '• ' : '') + t, callback_data: 'rq:i:' + x });
       kb = ad.owner ? [[ivb('auto', '🤖 تلقائي'), ivb('10', '10د'), ivb('20', '20د'), ivb('30', '30د'), ivb('60', '60د')],
         [c.stopped ? { text: '▶️ تشغيل', callback_data: 'rq:r' } : { text: '⛔ إيقاف كل الجلب', callback_data: 'rq:x' }],
@@ -1790,7 +1839,7 @@ export class Db {
     return json({ known: urls.filter(u => this.q(`SELECT 1 FROM seen WHERE url=?`, u).length) });
   }
 
-  cleanup() { return ALS.run({ tag: 'cleanup' }, () => this.cleanup0()); }
+  cleanup() { return ALS.run({ tag: 'cleanup', sub: 'cleanup' }, () => this.cleanup0()); }
   cleanup0() {
     const last = +((this.one(`SELECT v FROM meta WHERE k='cleanup'`) || {}).v || 0);
     if (Date.now() - last < 20 * 3600e3) return;   // 3.9.5: مرة يومياً (كان كل 6 ساعات)
@@ -2588,7 +2637,7 @@ export class Db {
 
   /** النشر الفوري: يفرغ طابور الفرص والمناقصات الجاهزة (أقدمها أولاً) ضمن حدود تيليغرام (18/دقيقة)؛
    *  إن بقي شيء يجدول نفسه بعد دقيقة (منبّه الـDurable Object). في وضع «التعبئة» نافذة 7 أيام وبلا حد يومي. */
-  chanFlush(force) { return ALS.run({ tag: 'channel' }, () => this.chanFlush0(force)); }
+  chanFlush(force) { return ALS.run({ tag: 'channel', sub: 'chanFlush' }, () => this.chanFlush0(force)); }
   async chanFlush0(force) {
     if (this._fl) return { busy: true };
     if (this.rqCfg().frozen) return { frozen: true };
@@ -2649,7 +2698,7 @@ export class Db {
     } finally { this._fl = 0; }
   }
 
-  alarm() { return ALS.run({ tag: 'alarm' }, () => this.alarm0()); }
+  alarm() { return ALS.run({ tag: 'alarm', sub: 'alarm' }, () => this.alarm0()); }
   async alarm0() {
     try {
       // 3.9.3: المنبّه لإرسال رسائل المشتركين لا يعيد فحص القناة إلا إن بقي فيها ما يُنشر
@@ -2888,7 +2937,7 @@ export class Db {
   libTodo(mode = '') {
     const cfg = this.libCfg();
     // 3.9.3: طلبات خفيفة (الإعدادات فقط، أو نسخ البوت فقط) بدل قراءة جدول الملفات كاملاً عدة مرات
-    if (mode === 'cfg') return json({ cfg });
+    if (mode === 'cfg') return json({ cfg: { ...cfg, views: Date.now() - +((this.one(`SELECT v FROM meta WHERE k='chan_views_at'`) || {}).v || 0) > 3600e3 ? 1 : 0 } });
     const rqc = this.rqCfg();
     if (rqc.frozen) return json({ cfg, backfill: [], publish: [], unpublish: [], botcopy: [], index: null, idxIds: {}, names: {}, restore: null, frozen: 1 });
     const botcopy0 = () => this.q(`SELECT id, arch FROM learn INDEXED BY learn_bc WHERE arch>0 AND bot_fid IS NULL AND hidden=0 ORDER BY id DESC LIMIT 60`);
