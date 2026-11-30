@@ -1169,6 +1169,7 @@ export class Db {
       }
       return;
     } else if (k === 'lg') {   // 3.10: مجموعة المكتبة
+      if (arg === 'focus' && ad.owner) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_focus',?)`, this.libFocus() ? '0' : '1');
       if (arg === 'set') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lg_wait_' + chat, String(Date.now())); return this.botShow(chat, mid, '✍️ أرسل معرّف مجموعة المكتبة الجديدة (مثل @wazifati_library).\nيجب أن تكون عامة، والمواضيع مفعّلة، والبوت وحساب القراءة مشرفين فيها.\nبعدها يُعاد نشر كل الملفات فيها على دفعات تلقائياً.', [[{ text: 'إلغاء', callback_data: 'lg' }]]); }
       const g = this.libGroup();
       const mem = await this.tgApi('getChatMemberCount', { chat_id: '@' + g });
@@ -1180,7 +1181,9 @@ export class Db {
         `\n\n📥 طلبات الملفات من البوت (7 أيام): ${this.evSum('lib_send', 7)} • ضغطات التطبيق: ${this.evSum('lib_click', 7)}` +
         ((this.one(`SELECT v FROM meta WHERE k='lib_moved'`) || {}).v === g ? `\n📌 رسالة «انتقلنا» مثبّتة في القناة القديمة.` : '') +
         (err ? `\n\n⚠️ آخر خطأ: ${err}` : '');
-      kb = [...(ad.owner ? [[{ text: '🔁 تغيير المجموعة', callback_data: 'lg:set' }]] : []), [{ text: '🔄 تحديث', callback_data: 'lg' }, { text: '📚 المكتبة', callback_data: 'lb' }]];
+      const fb = this.focusBots();
+      text += `\n\n🎯 التركيز على بوتات المكتبات: ${this.libFocus() ? 'مفعّل — تُنشر ملفاتها أولاً، وسحب القنوات والبحث التلقائي متوقفان' : 'معطّل — كل المصادر تعمل'}` + (fb.length ? `\n🤖 ${[...new Set(this.q(`SELECT name, value FROM sources WHERE kind='tgbot' AND enabled=1`).map(r => r.name || r.value))].join(' • ')}` : '');
+      kb = [...(ad.owner ? [[{ text: `🎯 التركيز: ${this.libFocus() ? 'مفعّل ← إيقاف' : 'معطّل ← تفعيل'}`, callback_data: 'lg:focus' }], [{ text: '🔁 تغيير المجموعة', callback_data: 'lg:set' }]] : []), [{ text: '🔄 تحديث', callback_data: 'lg' }, { text: '📚 المكتبة', callback_data: 'lb' }]];
     } else if (k === 'sr') {   // 3.10: مستودع المصادر
       const parts = v.split(':'), id = +parts[2];
       let note = '';
@@ -2857,6 +2860,7 @@ export class Db {
       archive: (this.one(`SELECT v FROM meta WHERE k='lib_archive'`) || {}).v || '-1005842061637',
       lib: (this.one(`SELECT v FROM meta WHERE k='lib_public'`) || {}).v || 'wazifati_lib',
       bot: this.botUser(),
+      focus: this.libFocus() ? 1 : 0,
     };
   }
 
@@ -3145,6 +3149,9 @@ export class Db {
     const t = (this.one(`SELECT title FROM lib_secs WHERE key=?`, key.slice(2)) || {}).title || key.slice(2);
     return ('📁 ' + t).slice(0, 128);
   }
+  /** 3.10.1: التركيز على ملفات بوتات المكتبات أولاً (القنوات والبحث التلقائي متوقفان) */
+  libFocus() { return (this.one(`SELECT v FROM meta WHERE k='lib_focus'`) || {}).v !== '0'; }
+  focusBots() { return this.q(`SELECT name, value FROM sources WHERE kind='tgbot' AND enabled=1`).flatMap(r => [r.name, r.value]).filter(Boolean); }
   libGroup() { return (this.one(`SELECT v FROM meta WHERE k='lib_group'`) || {}).v || 'wazifati_library'; }
   /** ينشئ موضوع المجموعة إن لم يوجد (Bot API) ويعيد رقمه */
   async topicThread(key) {
@@ -3172,10 +3179,16 @@ export class Db {
       if (r.ok) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_group_setup',?)`, g);
     }
     // القراءات: الجديد فقط (فهرس جزئي صغير)، والمسح الكامل فقط بعد تغيير ربط قسم/ملف
+    const bots = this.focusBots(), ph = bots.map(() => '?').join(',') || "''";
+    // ملفات بوتات المكتبات «غير المعروفة» تُعامل مجانية (البوت ينشرها للعموم)؛ مرة كل 3 ساعات
+    if (bots.length && Date.now() - +((this.one(`SELECT v FROM meta WHERE k='lib_bot_unk'`) || {}).v || 0) > 3 * 3600e3) {
+      this.run(`UPDATE learn SET rights='free' WHERE rights='unk' AND ftype IS NOT NULL AND arch>0 AND hidden=0 AND provider IN (${ph})`, ...bots);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_bot_unk',?)`, String(Date.now()));
+    }
     const full = (this.one(`SELECT v FROM meta WHERE k='lib_regroup'`) || {}).v === '1';
     const cols = `id, title, specs, doctype, lang, rights, publisher, fsize, arch, sec, section, gmsg, gtopic, nolib`;
     const rows = full ? this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 ORDER BY id LIMIT 5000`)
-      : this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL ORDER BY id LIMIT 400`);
+      : this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL ORDER BY (provider IN (${ph})) DESC, id LIMIT 400`, ...bots);
     if (full) this.run(`DELETE FROM meta WHERE k='lib_regroup'`);
     for (const r of rows) {
       if (out.length >= 150) break;
@@ -3189,7 +3202,8 @@ export class Db {
     // ما يجب حذفه من المجموعة: صار محمياً/محجوباً/مخفياً
     const drop = [...drop0.slice(0, 100), ...(full || (this.one(`SELECT v FROM meta WHERE k='lib_dropchk'`) || {}).v !== this.dayDm() ? (this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_dropchk',?)`, this.dayDm()), this.q(`SELECT id, gmsg FROM learn INDEXED BY learn_gm WHERE gmsg>0 AND (rights<>'free' OR hidden<>0 OR nolib=1) LIMIT 100`)) : [])];
     const hide = (this.one(`SELECT v FROM meta WHERE k='lib_group_hidden'`) || {}).v !== g && +((this.one(`SELECT v FROM meta WHERE k='lib_group_hide_try'`) || {}).v || 0) < Date.now() - DAY;
-    return { group: g, post: out, drop, hide: hide ? 1 : 0 };
+    const left = (this.one(`SELECT COUNT(*) n FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL`) || {}).n || 0;
+    return { group: g, post: out, drop, hide: hide ? 1 : 0, left, focus: this.libFocus() ? 1 : 0 };
   }
   async libGroupDone(b) {
     const g = this.libGroup();
@@ -3638,7 +3652,7 @@ export class Db {
   /** ما يبحث عنه حساب القراءة في هذه الجولة: طلبات الأدمن + 3 كلمات تلقائية بالتناوب */
   libSearchCfg(n = 1) {
     const rqc = this.rqCfg();
-    if (rqc.eco || rqc.frozen) return json({ manual: rqc.frozen ? [] : this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto: [] });
+    if (rqc.eco || rqc.frozen || this.libFocus()) return json({ manual: rqc.frozen ? [] : this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto: [] });
     const kw = this.libKw(), i = +((this.one(`SELECT v FROM meta WHERE k='lib_kw_i'`) || {}).v || 0) % Math.max(1, kw.length);
     const auto = [...Array(3 * Math.max(1, Math.min(5, n))).keys()].map(j => kw[(i + j) % kw.length]).filter(Boolean).filter((x, j, a) => a.indexOf(x) === j);
     return json({ manual: this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto });

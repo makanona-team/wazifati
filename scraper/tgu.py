@@ -693,6 +693,7 @@ async def lib_tasks(client, ctx):
         ctx.log(f"مهام المكتبة: {e}")
         return
     ctx.libcfg = t.get("cfg", {})
+    ctx.lib_ran = True
     arch = await _archive_entity(client, ctx)
     un = (ctx.lib or {}).get("username") or ctx.libcfg.get("lib")
     done = {"arch": [], "pub": [], "unpub": []}
@@ -846,8 +847,9 @@ async def lib_group(client, ctx, arch, media_of):
             except Exception:  # noqa
                 pass
             done["dropped"] = [r["id"] for r in drop]
+        dl = getattr(ctx, "lib_deadline", None)
         for r in t.get("post", []):
-            if ctx.left() < 75:
+            if ctx.left() < 75 or (dl and time.time() > dl):
                 break
             m = await media_of(arch, r["arch"])
             if not m:
@@ -861,6 +863,7 @@ async def lib_group(client, ctx, arch, media_of):
                     pass
             if len(done["posted"]) % 25 == 0:   # حفظ تدريجي حتى لا يضيع التقدم
                 ctx.api("/tg/libgroup", done)
+                ctx._g_n = getattr(ctx, "_g_n", 0) + len(done["posted"])
                 done = {"posted": [], "dropped": []}
             await asyncio.sleep(2.5)
     except errors.FloodWaitError as e:
@@ -868,6 +871,8 @@ async def lib_group(client, ctx, arch, media_of):
     except Exception as e:  # noqa
         ctx.log(f"مجموعة المكتبة: {e}")
     finally:
+        n_ok = getattr(ctx, "_g_n", 0) + len(done["posted"])
+        ctx.log(f"📂 مكتبة @{g}: نُقل {n_ok} ملفاً في هذه الجولة • بقي {max(0, int(t.get('left', 0)) - n_ok)}" + (" • 🎯 التركيز على البوتات" if t.get("focus") else ""))
         if done["posted"] or done["dropped"] or "hidden" in done:
             try:
                 ctx.api("/tg/libgroup", done)
@@ -1005,8 +1010,11 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
                 work[id(owner(s["id"], accts if s["kind"] != "tgbot" else arch_ok)[0])].append(s)
         for c, _ in accts:
             c.learn = []
-        for s in learn:
+        focus = bool((getattr(pc, "libcfg", None) or {}).get("focus"))
+        for s in ([] if focus else learn):   # 3.10.1: التركيز على بوتات المكتبات — قنوات التعلّم تنتظر
             owner(f"L{s['id']}", arch_ok)[0].learn.append(s)
+        if focus:
+            log("🎯 التركيز على بوتات المكتبات: سحب قنوات التعلّم والبحث التلقائي متوقفان مؤقتاً")
         try:
             cfg = api(f"/tg/libsearch?n={len(arch_ok)}")
         except Exception as e:  # noqa
@@ -1048,6 +1056,11 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
 async def acct_loop(ctx, client, sources, primary):
     added = 0
     did_extra = False
+    # 3.10.1: مهام المكتبة أولاً بحصة محجوزة (5 دقائق) حتى لا يأكل الجلب والأرشفة وقتها
+    if primary and ctx.lib is not None and not ctx.dead and ctx.left() > 200:
+        ctx.lib_deadline = time.time() + 300
+        await lib_tasks(client, ctx)
+        ctx.lib_deadline = None
     # المجموعات والقنوات أولاً (سريعة)، ثم الملفات والبحث، ثم فهرسة البوتات الطويلة
     for s in sorted(sources, key=lambda x: x["kind"] == "tgbot"):
         if s["kind"] == "tgbot" and not did_extra:
@@ -1091,7 +1104,7 @@ async def acct_loop(ctx, client, sources, primary):
         await asyncio.sleep(3)
     if not did_extra and not ctx.dead and not ctx.flood_until:
         await lib_extra(client, ctx)
-    if primary and ctx.left() > 90 and ctx.lib is not None and not ctx.dead:
+    if primary and ctx.left() > 240 and ctx.lib is not None and not ctx.dead and not getattr(ctx, "lib_ran", False):
         await lib_tasks(client, ctx)
     if not primary and ctx.botcopy_here and ctx.left() > 90 and not ctx.dead:
         try:
