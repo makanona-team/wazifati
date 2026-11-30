@@ -708,6 +708,12 @@ async def lib_tasks(client, ctx):
         return ms[0] if ms and ms[0] and getattr(ms[0], "media", None) else None
 
     try:
+        # 0) 3.10.2: مجموعة المكتبة أولاً (لها أولوية الحصة المحجوزة)
+        if arch and ctx.left() > 90:
+            await lib_group(client, ctx, arch, media_of)
+        if getattr(ctx, "lib_deadline", None) and time.time() > ctx.lib_deadline:
+            ctx.lib_ran = False   # بقية مهام المكتبة في آخر الجولة إن بقي وقت
+            return
         # 1) أرشفة ملفات المكتبة العامة القديمة (+ إزالة غير المجاني منها)
         for r in t.get("backfill", []):
             if ctx.left() < 120 or not arch or not lib_ent:
@@ -780,9 +786,6 @@ async def lib_tasks(client, ctx):
             except Exception as e:  # noqa
                 ctx.log(f"الفهرس: {e}")
             done["idx"] = ids
-        # 5ب) 3.10: مجموعة المكتبة بالمواضيع
-        if arch and ctx.left() > 90:
-            await lib_group(client, ctx, arch, media_of)
         # 6) الاستعادة إلى قناة عامة جديدة (عند حظر المكتبة)
         rs = t.get("restore")
         if rs and arch and ctx.left() > 120:
