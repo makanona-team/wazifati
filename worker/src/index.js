@@ -1,10 +1,14 @@
 // خادم «وظيفتي» على Cloudflare Workers + Durable Object (قاعدة SQLite مجانية).
 // الدخول بحساب Google فقط. أدوار: admin / user.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys } from './classify.js';
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.10';
+const VERSION = '3.10.3';
+// 3.10.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
+const ALS = new AsyncLocalStorage();
+const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
 const DEFAULT_FLAGS = {
   tenders: true,        // قسم المناقصات
   cv_match: true,       // السيرة الذاتية ونسبة التطابق
@@ -153,17 +157,25 @@ export class Db {
     this.ctx = ctx;
     this.env = env;
     this.sql = ctx.storage.sql;
-    ctx.blockConcurrencyWhile(async () => this.init());
+    ctx.blockConcurrencyWhile(async () => ALS.run({ tag: 'boot' }, () => this.init()));
+  }
+  /** 3.10.3: إنشاء الجداول والترحيلات مرة واحدة لكل تغيير في كودها (لا مع كل استيقاظ للخادم) */
+  init() {
+    const sig = Db._sig || (Db._sig = sigOf(this.init0.toString()));
+    try { if ((this.one(`SELECT v FROM meta WHERE k='schema_sig'`) || {}).v === sig) return; } catch (_) { /* أول تشغيل */ }
+    this.init0();
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('schema_sig',?)`, sig);
+    this.evAdd('boot_full');
   }
 
   // 3.9.4: عدّاد القراءات (Cloudflare يحسب الصفوف المقروءة؛ الحد المجاني 5 ملايين يومياً للحساب)
-  rr(c) { const n = (c && c.rowsRead) || 0; if (n) { this._rmap = this._rmap || {}; const t = this._tag || 'other'; this._rmap[t] = (this._rmap[t] || 0) + n; } }
+  rr(c) { const n = (c && c.rowsRead) || 0; if (n) { this._rmap = this._rmap || {}; const st = ALS.getStore(); const t = (st && st.tag) || this._tag || 'other'; this._rmap[t] = (this._rmap[t] || 0) + n; } }
   q(query, ...b) { const c = this.sql.exec(query, ...b); const r = c.toArray(); this.rr(c); return r; }
   one(query, ...b) { return this.q(query, ...b)[0]; }
   run(query, ...b) { const c = this.sql.exec(query, ...b); this.rr(c); }
   tryRun(query) { try { this.sql.exec(query); } catch (e) { /* العمود موجود */ } }
 
-  init() {
+  init0() {
     this.run(`CREATE TABLE IF NOT EXISTS jobs (
       id INTEGER PRIMARY KEY AUTOINCREMENT, k1 TEXT, k2 TEXT, url TEXT, title TEXT, org TEXT,
       specs TEXT, govs TEXT, sector TEXT, deadline TEXT, posted INTEGER, created INTEGER,
@@ -212,6 +224,11 @@ export class Db {
     // 3.10: أقسام بوتات المكتبات ومواضيع مجموعة المكتبة
     this.run(`CREATE TABLE IF NOT EXISTS lib_secs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, title TEXT, bot TEXT, n INTEGER DEFAULT 0, map TEXT, auto TEXT, asked INTEGER DEFAULT 0, created INTEGER)`);
     this.run(`CREATE TABLE IF NOT EXISTS lib_topics (key TEXT PRIMARY KEY, title TEXT, thread INTEGER, chat TEXT, idx_msg INTEGER, n INTEGER DEFAULT 0, dirty INTEGER DEFAULT 1, created INTEGER)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS chan_review_st ON chan_review(state, at)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS seen_at ON seen(at)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS job_keys_at ON job_keys(at)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_created ON learn(created)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_link ON learn(link) WHERE arch>0`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_gq ON learn(id) WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_gn ON learn(id) WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_gm ON learn(gmsg) WHERE gmsg>0`);
@@ -370,10 +387,11 @@ export class Db {
   async fetch(req) {
     const url = new URL(req.url);
     const p = url.pathname.replace(/\/+$/, '') || '/';
-    this._tag = this.readTag(p);
-    try {
-      return await this.fetch0(req, url, p);
-    } finally { try { await this.readsFlush(); } catch (_) { /* */ } }
+    return ALS.run({ tag: this.readTag(p) }, async () => {
+      try {
+        return await this.fetch0(req, url, p);
+      } finally { try { await this.readsFlush(); } catch (_) { /* */ } }
+    });
   }
 
   readTag(p) {
@@ -449,7 +467,7 @@ export class Db {
     const m = this._rmap; this._rmap = null;
     const tot = Object.values(m).reduce((a, b) => a + b, 0);
     if (!tot) return;
-    const prevTag = this._tag; this._tag = 'meter';
+    const st0 = ALS.getStore(), prevTag = st0 && st0.tag; if (st0) st0.tag = 'meter';
     for (const [t, n] of Object.entries(m)) this.evAdd('rr', t, n);
     const rd = this.readsToday(); rd.n += tot;
     const LIM = 5e6, pct = Math.round(100 * rd.n / LIM);
@@ -464,9 +482,9 @@ export class Db {
       this.ctx.waitUntil(this.notifyAdmins(`${lvl === 3 ? '🔴' : lvl === 2 ? '🟠' : '🟡'} القراءات اليوم ${pct}% من الحد المجاني (${(rd.n / 1e6).toFixed(2)} مليون من 5)\n${top}${auto}\n\nالتحكم: 🛠 لوحة التحكم ← 🧯 القراءات`));
     }
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('rr_utc',?)`, JSON.stringify(rd));
-    this._tag = prevTag;
+    if (st0) st0.tag = prevTag;
   }
-  readTagName(t) { return { bot: '🤖 البوت', scrape: '📥 الجلب', library: '📚 المكتبة', channel: '📣 القناة', reader: '👥 حسابات القراءة', admin: '🛠 الإدارة', web: '🌐 صفحات الويب', app: '📱 التطبيق', alarm: '⏰ المنبّه', meter: '📊 العدّاد', cleanup: '🧹 التنظيف', other: 'أخرى' }[t] || t; }
+  readTagName(t) { return { boot: '🔌 إقلاع الخادم', bot: '🤖 البوت', scrape: '📥 الجلب', library: '📚 المكتبة', channel: '📣 القناة', reader: '👥 حسابات القراءة', admin: '🛠 الإدارة', web: '🌐 صفحات الويب', app: '📱 التطبيق', alarm: '⏰ المنبّه', meter: '📊 العدّاد', cleanup: '🧹 التنظيف', other: 'أخرى' }[t] || t; }
 
   async fetch0(req, url, p) {
     try {
@@ -1772,12 +1790,14 @@ export class Db {
     return json({ known: urls.filter(u => this.q(`SELECT 1 FROM seen WHERE url=?`, u).length) });
   }
 
-  cleanup() {
-    this._tag = 'cleanup';
+  cleanup() { return ALS.run({ tag: 'cleanup' }, () => this.cleanup0()); }
+  cleanup0() {
     const last = +((this.one(`SELECT v FROM meta WHERE k='cleanup'`) || {}).v || 0);
     if (Date.now() - last < 20 * 3600e3) return;   // 3.9.5: مرة يومياً (كان كل 6 ساعات)
     this.run(`DELETE FROM jobs WHERE created < ?`, Date.now() - KEEP_DAYS * DAY);
     this.run(`DELETE FROM learn WHERE created < ? AND ftype IS NULL`, Date.now() - 150 * DAY);
+    this.run(`DELETE FROM chan_posted WHERE at < ?`, Date.now() - 60 * DAY);   // 3.10.3: كانت مع كل دفعة نشر
+    this.run(`DELETE FROM chan_review WHERE state IN (2,3) AND at < ?`, Date.now() - 60 * DAY);
     this.run(`DELETE FROM learn WHERE created < ? AND ftype IS NOT NULL`, Date.now() - 420 * DAY);
     this.run(`DELETE FROM seen WHERE at < ?`, Date.now() - 120 * DAY);
     this.run(`DELETE FROM fixes WHERE status<>'pending' AND created < ?`, Date.now() - 30 * DAY);
@@ -2481,8 +2501,6 @@ export class Db {
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_first',?)`, String(at));
       if (this.env.TG_CHAT_ID) this.ctx.waitUntil(this.notifyTg(`✅ أول نشر في قناة الوظائف ${cfg.chat} تم بنجاح (${n}).`));
     }
-    this.run(`DELETE FROM chan_posted WHERE at < ?`, at - 60 * DAY);
-    this.run(`DELETE FROM chan_review WHERE state IN (2,3) AND at < ?`, at - 60 * DAY);
   }
 
   chanKb(r, origin, last) {
@@ -2570,10 +2588,10 @@ export class Db {
 
   /** النشر الفوري: يفرغ طابور الفرص والمناقصات الجاهزة (أقدمها أولاً) ضمن حدود تيليغرام (18/دقيقة)؛
    *  إن بقي شيء يجدول نفسه بعد دقيقة (منبّه الـDurable Object). في وضع «التعبئة» نافذة 7 أيام وبلا حد يومي. */
-  async chanFlush() {
+  chanFlush(force) { return ALS.run({ tag: 'channel' }, () => this.chanFlush0(force)); }
+  async chanFlush0(force) {
     if (this._fl) return { busy: true };
     if (this.rqCfg().frozen) return { frozen: true };
-    this._tag = 'channel';
     this._fl = 1;
     try {
       const cfg = this.chanCfg();
@@ -2631,8 +2649,8 @@ export class Db {
     } finally { this._fl = 0; }
   }
 
-  async alarm() {
-    this._tag = 'alarm';
+  alarm() { return ALS.run({ tag: 'alarm' }, () => this.alarm0()); }
+  async alarm0() {
     try {
       // 3.9.3: المنبّه لإرسال رسائل المشتركين لا يعيد فحص القناة إلا إن بقي فيها ما يُنشر
       if ((this.one(`SELECT v FROM meta WHERE k='chan_more'`) || {}).v === '1') await this.chanFlush();
@@ -2742,7 +2760,8 @@ export class Db {
   async reviewTick() {
     const now = Date.now();
     // 3.9.8: أرشفة عناصر المراجعة التي لم تعد صالحة (فرصة نُشرت أو استُبعدت أو حُذفت أو أخفاها المستخدمون)
-    this.run(`UPDATE chan_review SET state=3, at=?, by='تلقائي' WHERE state=0 AND (job_id NOT IN (SELECT id FROM jobs WHERE hidden IN (0,5,6)) OR job_id IN (SELECT job_id FROM chan_posted))`, now);
+    // 3.10.3: بحث لكل عنصر عبر المفتاح الأساسي (كان يمسح جدول الفرص كله كل ساعة)
+    this.run(`UPDATE chan_review SET state=3, at=?, by='تلقائي' WHERE state=0 AND (NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=chan_review.job_id AND j.hidden IN (0,5,6)) OR EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=chan_review.job_id))`, now);
     const { added } = this.chanCands();
     const pend = () => this.reviewCount(0);
     if (added) this.ctx.waitUntil(this.notifyAdmins(`⏳ ${added} فرصة جديدة فيها واتساب/هاتف/معرّف تيليغرام بانتظار المراجعة قبل النشر في القناة (المجموع ${pend()}).`, [[{ text: '⏳ راجعها الآن', callback_data: 'r:0' }]]));
@@ -2900,7 +2919,7 @@ export class Db {
     const botcopy = botcopy0();
     // الفهرس: لكل اختصاص آخر 40 ملفاً مجانياً منشوراً
     const idx = {};
-    let free = heavy ? this.q(`SELECT id, title, specs, link FROM learn WHERE rights='free' AND link LIKE ? AND hidden=0 ORDER BY id DESC LIMIT 2000`, libRe + '%') : [];
+    let free = heavy && !grp ? this.q(`SELECT id, title, specs, link FROM learn WHERE rights='free' AND link LIKE ? AND hidden=0 ORDER BY id DESC LIMIT 2000`, libRe + '%') : [];
     const esc = x => String(x).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
     for (const s of SPECS) {
       const rows = free.filter(r => String(r.specs || '').includes(',' + s.id + ',')).slice(0, 40);
@@ -3909,13 +3928,14 @@ export class Db {
   /** يرسل من الطابور ضمن ميزانية الطلبات (حد Cloudflare 50 طلباً فرعياً لكل تشغيل) */
   async subDrain(budget) {
     const rows = this.q(`SELECT q.tg_id, q.job_id FROM bot_q q ORDER BY q.at LIMIT ?`, budget);
-    let n = 0;
+    let n = 0, dayJobs = null;
     for (const x of rows) {
       const s = this.subGet(x.tg_id);
       if (!s || !s.active || s.blocked) { this.run(`DELETE FROM bot_q WHERE tg_id=?`, x.tg_id); continue; }
       let res;
       if (x.job_id === 0) {   // الملخص اليومي
-        const js = this.q(`SELECT j.* FROM chan_posted p JOIN jobs j ON j.id=p.job_id WHERE p.skip=0 AND p.at>? AND j.hidden=0 ORDER BY p.at`, Date.now() - DAY).filter(j => this.subMatch(s, j)).slice(0, 15);
+        if (!dayJobs) dayJobs = this.q(`SELECT j.* FROM chan_posted p JOIN jobs j ON j.id=p.job_id WHERE p.skip=0 AND p.at>? AND j.hidden=0 ORDER BY p.at`, Date.now() - DAY);   // مرة واحدة لكل الدفعة
+        const js = dayJobs.filter(j => this.subMatch(s, j)).slice(0, 15);
         if (js.length) {
           const { esc } = this.chanFmt();
           const t = [`🌙 <b>فرص اليوم المناسبة لك (${js.length})</b>`, '', ...js.map((j, i) => `${i + 1}. <a href="${SITE}/j/${j.id}?c=bot">${esc(this.cleanText(this.unNorm(j.text, j.title)).slice(0, 80))}</a>${j.org ? ' — ' + esc(this.cleanText(this.unNorm(j.text, j.org)).slice(0, 40)) : ''}`), '', '⚠️ لا تدفع أي مبلغ مقابل وظيفة.'].join('\n');
@@ -3929,7 +3949,7 @@ export class Db {
       this.run(`DELETE FROM bot_q WHERE tg_id=? AND job_id=?`, x.tg_id, x.job_id);
       n++;
     }
-    const left = (this.one(`SELECT COUNT(*) n FROM bot_q`) || {}).n || 0;
+    const left = this.one(`SELECT 1 x FROM bot_q LIMIT 1`) ? 1 : 0;   // 3.10.3: «هل بقي شيء؟» بصف واحد بدل عدّ الطابور كله
     return { n, left };
   }
 
