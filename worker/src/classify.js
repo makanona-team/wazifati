@@ -524,9 +524,11 @@ export function badTitle(t) {
 }
 
 // ===== 3.9.7: حذف ترويج القنوات الأخرى من نص الإعلان (روابط t.me، المعرّفات، «تابعونا»، «شارك المنشور»…) =====
-const PROMO_LINE = /(قناه|قنوات|القناه|channel|تابعونا|تابعوا|انضموا|انضم|اشتركوا|اشترك|شاركوا|شارك المنشور|مشاركه المنشور|انشروا|ليعم النفع|للاعلانات|للاعلان|اعلانك|اعلاناتكم|اعلانات|للنشر|رابط الدعوه|جروب|غروب|مجموعتنا|صفحتنا|حسابنا|بوت|bot|نحاول دايما|مصداقيه الفرص|للتواصل فيما يخص|فيما يخص القناه|join|follow|subscribe)/i;
+const PROMO_LINE = /(رابط مجموعه|رابط المجموعه|رابط صفحه|رابط الصفحه|رابط قناه|مجموعه الوتس|مجموعه الواتس|قروب|كروب|الفيسبوك|فيسبوك|فيس بوك|انستغرام|انستقرام|تويتر|تيك توك|يوتيوب|نشر فرص|ننشر|ينشر|منصه لنشر|صفحتنا|قناه|قنوات|القناه|channel|تابعونا|تابعوا|انضموا|انضم|اشتركوا|اشترك|شاركوا|شارك المنشور|مشاركه المنشور|انشروا|ليعم النفع|للاعلانات|للاعلان|اعلانك|اعلاناتكم|اعلانات|للنشر|رابط الدعوه|جروب|غروب|مجموعتنا|صفحتنا|حسابنا|بوت|bot|نحاول دايما|مصداقيه الفرص|للتواصل فيما يخص|فيما يخص القناه|join|follow|subscribe)/i;
 const APPLY_LINE = /(تقديم|التقديم|للتقديم|قدم|سيره|السيره|cv|apply|ارسل|ارسلي|ارسال|راسل|راسلنا|للتواصل مع|التواصل عبر|واتس|whatsapp|ايميل|email|بريد)/i;
-const TG_LINK = /(?:https?:\/\/)?(?:t\.me|telegram\.me|telegram\.dog)\/[\w+/?=&.-]*|(?<![\w.])@[A-Za-z][\w]{3,}(?![\w.]*@)(?!\.\w)/gi;
+// 3.9.10: روابط الترويج: تيليغرام، مجموعات وقنوات واتساب، صفحات التواصل (فيسبوك، إنستغرام، تويتر/X، تيك توك، يوتيوب)
+// (رابط wa.me/رقم يبقى لأنه وسيلة تقديم)
+const TG_LINK = /(?:https?:\/\/)?(?:www\.|m\.)?(?:t\.me|telegram\.me|telegram\.dog|chat\.whatsapp\.com|whatsapp\.com\/channel|facebook\.com|fb\.com|fb\.me|fb\.watch|instagram\.com|instagr\.am|twitter\.com|x\.com|tiktok\.com|youtube\.com|youtu\.be|threads\.net|snapchat\.com)(?:\/[^\s]*)?|(?<![\w.\/])@[A-Za-z][\w]{3,}(?![\w.]*@)(?!\.\w)/gi;
 export function cleanPromo(text) {
   const lines = String(text || '').split('\n');
   const out = [];
@@ -544,8 +546,10 @@ export function cleanPromo(text) {
     if (hasTg) {
       const stripped = ln.replace(TG_LINK, '').replace(/[\s:：\-–—|•،,👇👈⬅️➡️🔗📌]+/gu, ' ').trim();
       // سطر رابط قناة/بوت فقط، أو سطر ترويجي فيه رابط ← يُحذف (ومعه اسم القناة/البوت المكسور في السطر التالي)؛ سطر تقديم فيه معرّف ← يبقى كما هو
-      if (!stripped || PROMO_LINE.test(n) || !APPLY_LINE.test(n)) {
-        if (/^[A-Za-z][\w]{3,}$/.test((lines[i + 1] || '').trim())) i++;
+      const onlyTgHandle = !/(whatsapp|facebook|fb\.|instagram|twitter|x\.com|tiktok|youtu|threads|snapchat|t\.me|telegram)/i.test(ln);
+      if (!stripped || PROMO_LINE.test(n) || !APPLY_LINE.test(n) || !onlyTgHandle) {
+        // بقية رابط مكسور على السطر التالي (مثل «4ThfzOB» أو «Exjobs_Bot»)
+        while (/^[A-Za-z0-9_\-\/?=&.]{4,}$/.test((lines[i + 1] || '').trim()) && !/^(https?:|www\.)/i.test((lines[i + 1] || '').trim())) i++;
         continue;
       }
       out.push(ln);
@@ -555,7 +559,7 @@ export function cleanPromo(text) {
     const next = lines[i + 1] || '';
     const nextTg = TG_LINK.test(next); TG_LINK.lastIndex = 0;
     if (PROMO_LINE.test(n) && (nextTg || /[:：]\s*$/.test(ln.trim())) && !APPLY_LINE.test(n)) continue;
-    if (/(يرجي مشاركه|شاركوا المنشور|ليعم النفع|نحاول دايما التحقق)/.test(n)) continue;
+    if (/(يرجي مشاركه|شاركوا المنشور|ليعم النفع|نحاول دايما التحقق|نشر فرص عمل|ننشر فرص|لنشر اعلاناتكم|لنشر اعلانك)/.test(n)) continue;
     out.push(ln);
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + (tail ? '' : '');
