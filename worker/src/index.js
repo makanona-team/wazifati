@@ -4,7 +4,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.9';
+const VERSION = '3.10';
 const DEFAULT_FLAGS = {
   tenders: true,        // قسم المناقصات
   cv_match: true,       // السيرة الذاتية ونسبة التطابق
@@ -207,7 +207,14 @@ export class Db {
       src TEXT, created INTEGER, upd INTEGER, upd_done INTEGER DEFAULT 0, active INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0, last_sent INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, digest_day TEXT)`);
     this.run(`CREATE TABLE IF NOT EXISTS bot_q (tg_id TEXT, job_id INTEGER, at INTEGER, PRIMARY KEY(tg_id, job_id))`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS bot_q_at ON bot_q(at)`);
-    for (const col of ['rights TEXT', 'doctype TEXT', 'publisher TEXT', 'arch INTEGER', 'bot_fid TEXT', 'pub_req INTEGER DEFAULT 0', 'via TEXT', 'mod_why TEXT', 'docid TEXT']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
+    for (const col of ['rights TEXT', 'doctype TEXT', 'publisher TEXT', 'arch INTEGER', 'bot_fid TEXT', 'pub_req INTEGER DEFAULT 0', 'via TEXT', 'mod_why TEXT', 'docid TEXT',
+      'section TEXT', 'sec TEXT', 'gmsg INTEGER', 'gtopic TEXT', 'nolib INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
+    // 3.10: أقسام بوتات المكتبات ومواضيع مجموعة المكتبة
+    this.run(`CREATE TABLE IF NOT EXISTS lib_secs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, title TEXT, bot TEXT, n INTEGER DEFAULT 0, map TEXT, auto TEXT, asked INTEGER DEFAULT 0, created INTEGER)`);
+    this.run(`CREATE TABLE IF NOT EXISTS lib_topics (key TEXT PRIMARY KEY, title TEXT, thread INTEGER, chat TEXT, idx_msg INTEGER, n INTEGER DEFAULT 0, dirty INTEGER DEFAULT 1, created INTEGER)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_gq ON learn(id) WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_gn ON learn(id) WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_gm ON learn(gmsg) WHERE gmsg>0`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_url ON learn(url)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_mod_null ON learn(id) WHERE mod_why IS NULL AND hidden=0`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_rn ON learn(id) WHERE ftype IS NOT NULL AND rights IS NULL`);
@@ -241,7 +248,7 @@ export class Db {
     this.tryRun(`ALTER TABLE sources ADD COLUMN purpose TEXT DEFAULT 'jobs'`);
     this.tryRun(`ALTER TABLE sources ADD COLUMN learn_total INTEGER DEFAULT 0`);
     this.tryRun(`ALTER TABLE sources ADD COLUMN state TEXT`);
-    for (const col of ['trust REAL', 'relok INTEGER DEFAULT 0', 'tn INTEGER DEFAULT 0', 'mark TEXT']) this.tryRun(`ALTER TABLE sources ADD COLUMN ${col}`);
+    for (const col of ['trust REAL', 'relok INTEGER DEFAULT 0', 'tn INTEGER DEFAULT 0', 'mark TEXT', 'tier TEXT', 'repo INTEGER DEFAULT 0', 'repo_why TEXT', 'repo_at INTEGER', 'keep_until INTEGER', 'last_run INTEGER', 'created INTEGER']) this.tryRun(`ALTER TABLE sources ADD COLUMN ${col}`);
     this.run(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`);
     this.run(`CREATE TABLE IF NOT EXISTS accounts (
       email TEXT PRIMARY KEY, name TEXT, photo TEXT, role TEXT DEFAULT 'user', status TEXT DEFAULT 'active',
@@ -471,11 +478,12 @@ export class Db {
       if (req.method === 'GET' && p === '/api') return json({ ok: true, app: 'wazifati', v: VERSION, now: Date.now(), login: !!this.env.GOOGLE_CLIENT_ID, ...this.minInfo(), flags: this.flagsObj() });
       if (req.method === 'POST' && p === '/client/report') return this.clientReport(b);
       if (req.method === 'POST' && p === '/client/ev') {
-        if (['status_share', 'bot_open'].includes(b.k)) this.evAdd(b.k);
+        if (['status_share', 'bot_open', 'lsec'].includes(b.k)) this.evAdd(b.k);
         // 3.9: إحصائيات البحث والتقديم من التطبيق (أعداد فقط، بلا ربط بشخص)
         if (b.k === 'q') this.logSearch(b.q, +b.n || 0, 'app');
         if (b.k === 'apply' && +b.id) { const M = { '🔗 رابط التقديم': 'link', '📧 إيميل': 'mail', '💬 واتساب': 'wa', '📞 اتصال': 'call', '📋 نموذج': 'form' }; this.evAdd('apply_click', M[b.m] || 'link'); this.jobEv(+b.id, 'apply'); }
         if (b.k === 'applied') this.evAdd('applied');
+        if (b.k === 'lib') { this.evAdd('lib_click', String(b.sec || '').slice(0, 30)); if (+b.id) this.run(`UPDATE learn SET reports=reports WHERE id=?`, +b.id); }
         return json({ ok: true });
       }
       if (req.method === 'POST' && p === '/client/ping') return this.clientPing(req, b);
@@ -503,6 +511,7 @@ export class Db {
         if (p === '/tg/libsearch') return b && b.results ? this.libSearchDone(b) : this.libSearchCfg(+url.searchParams.get('n') || 1);
         if (p === '/tg/libtodo') return this.libTodo(url.searchParams.get('mode') || '');
         if (p === '/tg/libdone') return this.libDone(b);
+        if (p === '/tg/libgroup') return b && (b.posted || b.dropped || b.hidden != null) ? this.libGroupDone(b) : json(await this.libGroupTasks());
         if (p === '/tg/librestore') {
           const rs = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
           if (!rs) return json({ items: [] });
@@ -518,7 +527,7 @@ export class Db {
           lib: (this.one(`SELECT v FROM tg_secret WHERE k='lib'`) || {}).v || '',
         });
         if (p === '/tg/notify') { if (this.env.TG_BOT_TOKEN && this.env.TG_CHAT_ID) this.ctx.waitUntil(this.notifyTg(String(b.text || '').slice(0, 900))); return json({ ok: true }); }
-        if (p === '/sources') return json({ sources: this.q(`SELECT * FROM sources WHERE enabled=1 AND pending=0 ORDER BY id`) });
+        if (p === '/sources') return json({ sources: this.sourcesForRun() });
         if (req.method === 'GET' && p === '/admin/backup') return this.exportBackup();
         if (req.method === 'POST' && p === '/admin/restore') return this.restoreBackup(b);
       }
@@ -757,6 +766,19 @@ export class Db {
       if (rw) return;
       const mkw = this.one(`SELECT v FROM meta WHERE k=?`, 'mk_wait_' + m.chat.id);
       if (mkw && Date.now() - +mkw.v < 15 * 60e3) { this.run(`DELETE FROM meta WHERE k=?`, 'mk_wait_' + m.chat.id); return this.modKwEdit(m.chat.id, text); }
+      const lgw = this.one(`SELECT v FROM meta WHERE k=?`, 'lg_wait_' + m.chat.id);
+      if (lgw && Date.now() - +lgw.v < 15 * 60e3 && ad.owner) {
+        this.run(`DELETE FROM meta WHERE k=?`, 'lg_wait_' + m.chat.id);
+        const g = (text.match(/(?:t\.me\/|@)?([A-Za-z][A-Za-z0-9_]{4,40})/) || [])[1];
+        if (!g) return send('❌ المعرّف غير صالح.');
+        const ch = await this.tgApi('getChat', { chat_id: '@' + g });
+        if (!ch.ok || !ch.result.is_forum) return send(`❌ ${ch.ok ? 'المواضيع غير مفعّلة في هذه المجموعة' : 'لم أصل إليها: ' + (ch.description || '')}. فعّل «المواضيع» وأضف البوت مشرفاً ثم أعد المحاولة.`);
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_group',?)`, g);
+        this.run(`UPDATE learn SET gmsg=NULL, gtopic=NULL WHERE gmsg>0`);
+        this.run(`DELETE FROM meta WHERE k IN ('lib_home_msg','lib_group_err','lib_group_setup')`);
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_home_dirty','1')`);
+        return send(`✅ صارت مكتبة الملفات: @${g}\nيُعاد نشر الملفات فيها على دفعات (150 في الجولة)، وتتحدّث الروابط تلقائياً.`);
+      }
       const qw = this.one(`SELECT v FROM meta WHERE k=?`, 'libq_wait_' + m.from.id);
       if (qw && Date.now() - +qw.v < 15 * 60e3) {
         this.run(`DELETE FROM meta WHERE k=?`, 'libq_wait_' + m.from.id);
@@ -897,7 +919,7 @@ export class Db {
       text = `📡 المصادر\n\nفعّالة: ${n(`SELECT COUNT(*) n FROM sources WHERE enabled=1`)}\n\n❌ تفشل: ${fail.length ? '\n' + fail.map(f => `• ${f.name || f.value}: ${String(f.last_err || '').slice(0, 60)}`).join('\n') : 'لا شيء'}\n\n⏸ أُوقفت تلقائياً: ${off.length ? off.map(f => f.name || f.value).join('، ') : 'لا شيء'}\n\n📨 مقترحة بانتظار موافقتك: ${pend.length ? '\n' + pend.map(f => `• ${f.name || f.value} (${f.added_by})`).join('\n') : 'لا شيء'}`;
       const dc = this.discCounts();
       text += `\n\n📡 اكتشاف القنوات: بانتظار ${dc.pending} • مضافة ${dc.added} • متجاهلة ${dc.ignored}`;
-      kb = [[{ text: '🔎 ابحث عن قنوات جديدة الآن', callback_data: 'ds' }], [{ text: `📋 القنوات المكتشفة (${dc.pending} بانتظار)`, callback_data: 'dl:0:0' }], [{ text: '🔤 كلمات البحث', callback_data: 'dk' }, { text: '🔄 تحديث', callback_data: 'src' }], back];
+      kb = [[{ text: '🗄 مستودع المصادر', callback_data: 'sr' }], [{ text: '🔎 ابحث عن قنوات جديدة الآن', callback_data: 'ds' }], [{ text: `📋 القنوات المكتشفة (${dc.pending} بانتظار)`, callback_data: 'dl:0:0' }], [{ text: '🔤 كلمات البحث', callback_data: 'dk' }, { text: '🔄 تحديث', callback_data: 'src' }], back];
     } else if (k === 'ds') {
       const mode = await this.discRequest();
       text = mode === 'started' ? '⏳ بدأ البحث عن قنوات جديدة… ستصلك النتيجة خلال دقائق.' : '⏳ سُجّل طلب البحث، ويبدأ مع جولة حساب القراءة التالية (خلال ساعة). ستصلك النتيجة هنا.';
@@ -1094,9 +1116,109 @@ export class Db {
     } else if (k === 'lb') {
       const st = this.libStats(), cfg = this.libCfg();
       const rs = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
-      text = `📚 مكتبة الملفات\n\nالمجموع: ${st.total}\n✅ مجانية: ${st.free} (منشورة في @${cfg.lib}: ${st.pub})\n⚠️ محمية: ${st.prot}\n❔ غير معروفة: ${st.unk}\n🗄 في أرشيفك الخاص: ${st.arch}\n🤖 نسخة عند البوت: ${st.bot}\n\nمن أين جاءت:\n🎓 قنوات التعلّم: ${st.chan} (أسبوع: +${this.evSum('lib_chan', 7)})\n🔎 البحث عن الملفات: ${st.srch} (أسبوع: +${this.evSum('lib_srch_new', 7)} من ${this.evSum('lib_srch_q', 7)} بحث)${(() => { const q = this.libQueue(); return q.length ? `\n⏳ بحث بانتظار الجولة: ${q.map(x => '«' + x.q + '»').join('، ')}` : ''; })()}${rs ? `\n\n♻️ استعادة جارية إلى @${rs.to}` : ''}\n\nالمجانية فقط تُنشر في المكتبة العامة. المحمية وغير المعروفة في أرشيفك فقط.`;
+      text = `📚 مكتبة الملفات\n\nالمجموع: ${st.total}\n✅ مجانية: ${st.free} (في القناة القديمة @${cfg.lib}: ${st.pub})\n👥 في مجموعة المكتبة @${this.libGroup()}: ${(this.one(`SELECT COUNT(*) n FROM learn WHERE gmsg>0`) || {}).n || 0} • 📂 بلا تصنيف ${this.miscCount()}\n⚠️ محمية: ${st.prot}\n❔ غير معروفة: ${st.unk}\n🗄 في أرشيفك الخاص: ${st.arch}\n🤖 نسخة عند البوت: ${st.bot}\n\nمن أين جاءت:\n🎓 قنوات التعلّم: ${st.chan} (أسبوع: +${this.evSum('lib_chan', 7)})\n🔎 البحث عن الملفات: ${st.srch} (أسبوع: +${this.evSum('lib_srch_new', 7)} من ${this.evSum('lib_srch_q', 7)} بحث)${(() => { const q = this.libQueue(); return q.length ? `\n⏳ بحث بانتظار الجولة: ${q.map(x => '«' + x.q + '»').join('، ')}` : ''; })()}${rs ? `\n\n♻️ استعادة جارية إلى @${rs.to}` : ''}\n\nالمجانية فقط تُنشر في المكتبة العامة. المحمية وغير المعروفة في أرشيفك فقط.`;
       kb = [[{ text: `❔ غير معروفة (${st.unk})`, callback_data: 'lq:unk:0' }, { text: `⚠️ محمية (${st.prot})`, callback_data: 'lq:prot:0' }], [{ text: `✅ مجانية (${st.free})`, callback_data: 'lq:free:0' }],
-        [{ text: '🔎 ابحث عن ملفات', callback_data: 'lsq' }], [{ text: '♻️ استعادة المكتبة إلى قناة جديدة', callback_data: 'lr' }], [{ text: '🔄 تحديث', callback_data: 'lb' }], back];
+        [{ text: '👥 مجموعة المكتبة', callback_data: 'lg' }, { text: `📁 أقسام المكتبة${this.secPending() ? ' (' + this.secPending() + ')' : ''}`, callback_data: 'ls' }],
+        [{ text: `📂 ملفات بلا تصنيف (${this.miscCount()})`, callback_data: 'lu' }],
+        [{ text: '🔎 ابحث عن ملفات', callback_data: 'lsq' }], [{ text: '♻️ استعادة المكتبة إلى قناة/مجموعة جديدة', callback_data: 'lr' }], [{ text: '🔄 تحديث', callback_data: 'lb' }], back];
+    } else if (k === 'ls') {   // 3.10: أقسام بوتات المكتبات ← اختصاص / مستقل / إخفاء
+      const parts = v.split(':');
+      const specKb = (pre) => { const a = SPECS.map(sp => ({ text: String(LABELS.specs[sp.id] || sp.id).slice(0, 28), callback_data: `${pre}:${sp.id}` })); const rows = []; for (let i = 0; i < a.length; i += 2) rows.push(a.slice(i, i + 2)); return rows; };
+      if (arg === 'm') {
+        const id = +parts[2], to = parts[3];
+        const sc = this.one(`SELECT key FROM lib_secs WHERE id=?`, id);
+        if (sc) {
+          this.run(`UPDATE lib_secs SET map=? WHERE id=?`, to, id);
+          this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_regroup','1')`);
+          if (to !== 'own' && to !== 'hide') this.run(`UPDATE learn SET specs=? WHERE sec=?`, ',' + to + ',', sc.key);
+          this.evAdd('sec_map');
+        }
+      }
+      if (arg === 'e') {
+        const sc = this.one(`SELECT * FROM lib_secs WHERE id=?`, +parts[2]);
+        if (!sc) return this.botShow(chat, mid, 'غير موجود.', [[{ text: '📁 الأقسام', callback_data: 'ls' }]]);
+        const ex = this.q(`SELECT title FROM learn WHERE sec=? ORDER BY id DESC LIMIT 4`, sc.key).map(x => '• ' + String(x.title).slice(0, 50)).join('\n');
+        text = `📁 القسم: ${sc.title}\n🤖 من: ${sc.bot || '—'} • ${sc.n} ملف\nالحالي: ${this.secMapLabel(sc.map || sc.auto || 'own')}${sc.map ? '' : sc.auto ? ' (تلقائي)' : ' (افتراضي)'}\n\nأمثلة:\n${ex || '—'}\n\nاختر اختصاصه، أو اتركه قسماً مستقلاً بموضوع خاص في المجموعة:`;
+        kb = [...specKb(`ls:m:${sc.id}`), [{ text: '📁 قسم مستقل', callback_data: `ls:m:${sc.id}:own` }, { text: '🗑 إخفاء من المكتبة', callback_data: `ls:m:${sc.id}:hide` }], [{ text: '📁 الأقسام', callback_data: 'ls' }]];
+        return this.botShow(chat, mid, text, kb);
+      }
+      const page = arg === 'p' ? Math.max(0, +parts[2] || 0) : 0;
+      const rows = this.q(`SELECT id, title, bot, n, map, auto FROM lib_secs ORDER BY (map IS NULL AND auto IS NULL) DESC, n DESC LIMIT 11 OFFSET ?`, page * 10);
+      const tot = n(`SELECT COUNT(*) n FROM lib_secs`), pend = this.secPending();
+      text = `📁 أقسام بوتات المكتبات — ${tot} قسماً\n⏳ بلا ربط: ${pend} (تُنشر كأقسام مستقلة حتى تربطها)\n🔗 مربوطة باختصاص: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE COALESCE(map,auto) NOT IN ('own','hide')`)} (منها تلقائي ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map IS NULL AND auto IS NOT NULL`)})\n📁 مستقلة: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map='own'`)} • 🗑 مخفية: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map='hide'`)}${arg === 'm' ? '\n\n✅ حُفظ — تنتقل ملفاته لموضوعها مع الجولة القادمة.' : ''}\n\nاضغط القسم لتغيير ربطه:`;
+      const nav = []; if (page > 0) nav.push({ text: '➡ السابق', callback_data: `ls:p:${page - 1}` }); if (rows.length > 10) nav.push({ text: 'التالي ⬅', callback_data: `ls:p:${page + 1}` });
+      kb = [...rows.slice(0, 10).map(r => [{ text: `${r.map || r.auto ? '🔗' : '⏳'} ${String(r.title).slice(0, 26)} (${r.n}) ← ${this.secMapLabel(r.map || r.auto || 'own').slice(0, 18)}`, callback_data: 'ls:e:' + r.id }]), ...(nav.length ? [nav] : []), [{ text: '📚 المكتبة', callback_data: 'lb' }]];
+    } else if (k === 'lu') {   // 3.10: ملفات «متفرقات» بلا قسم ولا اختصاص
+      const parts = v.split(':');
+      if (arg === 'm' || arg === 'h') {
+        const id = +parts[2];
+        if (arg === 'h') this.run(`UPDATE learn SET nolib=1 WHERE id=?`, id);
+        else this.run(`UPDATE learn SET specs=? WHERE id=?`, ',' + parts[3] + ',', id);
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_regroup','1')`);
+        this.evAdd('misc_fix');
+        await this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: String(this.one(`SELECT title FROM learn WHERE id=?`, id)?.title || '').slice(0, 200) + '\n\n' + (arg === 'h' ? '🗑 أُخفي من المكتبة (يبقى في أرشيفك)' : `✅ صار في «${LABELS.specs[parts[3]] || parts[3]}» — يُنقل مع الجولة القادمة`) });
+        return;
+      }
+      const rows = this.q(`SELECT id, title, provider, link FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND sec IS NULL AND (specs IS NULL OR specs IN ('', ',', ',other,')) ORDER BY id DESC LIMIT 6`);
+      await this.botShow(chat, mid, `📂 ملفات بلا تصنيف: ${this.miscCount()}\nتُنشر في موضوع «📂 متفرقات» حتى تصنّفها. اختر اختصاص كل ملف أو أخفه.\n(تُعرض 6 في كل مرة)`, [[{ text: '🔄 التالية', callback_data: 'lu' }, { text: '📚 المكتبة', callback_data: 'lb' }]]);
+      for (const r of rows) {
+        const a = SPECS.map(sp => ({ text: String(LABELS.specs[sp.id] || sp.id).split(/\s+و|،/)[0].slice(0, 18), callback_data: `lu:m:${r.id}:${sp.id}` }));
+        const ik = []; for (let i = 0; i < a.length; i += 3) ik.push(a.slice(i, i + 3));
+        ik.push([{ text: '🗑 إخفاء', callback_data: 'lu:h:' + r.id }]);
+        await this.tgApi('sendMessage', { chat_id: chat, text: `📘 ${String(r.title).slice(0, 200)}\n📡 ${r.provider || ''}\n${r.link || ''}`, disable_web_page_preview: true, reply_markup: { inline_keyboard: ik } });
+      }
+      return;
+    } else if (k === 'lg') {   // 3.10: مجموعة المكتبة
+      if (arg === 'set') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lg_wait_' + chat, String(Date.now())); return this.botShow(chat, mid, '✍️ أرسل معرّف مجموعة المكتبة الجديدة (مثل @wazifati_library).\nيجب أن تكون عامة، والمواضيع مفعّلة، والبوت وحساب القراءة مشرفين فيها.\nبعدها يُعاد نشر كل الملفات فيها على دفعات تلقائياً.', [[{ text: 'إلغاء', callback_data: 'lg' }]]); }
+      const g = this.libGroup();
+      const mem = await this.tgApi('getChatMemberCount', { chat_id: '@' + g });
+      const tops = this.q(`SELECT title, n FROM lib_topics WHERE chat=? ORDER BY n DESC`, g);
+      const done = n(`SELECT COUNT(*) n FROM learn WHERE gmsg>0`), all = n(`SELECT COUNT(*) n FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0`);
+      const err = (this.one(`SELECT v FROM meta WHERE k='lib_group_err'`) || {}).v;
+      text = `👥 مجموعة المكتبة: @${g}\n🔗 https://t.me/${g}\n\n👤 الأعضاء: ${mem.ok ? mem.result : '؟'}\n📂 نُقل ${done} من ${all}${done < all ? ' (150 في كل جولة)' : ' ✅ اكتمل'}\n🗂 المواضيع: ${tops.length}\n` +
+        tops.slice(0, 25).map(t => `• ${t.title} (${t.n || 0})`).join('\n') +
+        `\n\n📥 طلبات الملفات من البوت (7 أيام): ${this.evSum('lib_send', 7)} • ضغطات التطبيق: ${this.evSum('lib_click', 7)}` +
+        ((this.one(`SELECT v FROM meta WHERE k='lib_moved'`) || {}).v === g ? `\n📌 رسالة «انتقلنا» مثبّتة في القناة القديمة.` : '') +
+        (err ? `\n\n⚠️ آخر خطأ: ${err}` : '');
+      kb = [...(ad.owner ? [[{ text: '🔁 تغيير المجموعة', callback_data: 'lg:set' }]] : []), [{ text: '🔄 تحديث', callback_data: 'lg' }, { text: '📚 المكتبة', callback_data: 'lb' }]];
+    } else if (k === 'sr') {   // 3.10: مستودع المصادر
+      const parts = v.split(':'), id = +parts[2];
+      let note = '';
+      if (arg === 'a' && id) { const r = this.srcEval().list.find(x => x.id === id); this.srcToRepo(id, r ? this.srcCatName(r.cat) + ': ' + r.why : 'يدوي'); note = '🗄 نُقل إلى المستودع.'; }
+      if (arg === 'k' && id) { this.run(`UPDATE sources SET keep_until=?, tier=NULL WHERE id=?`, Date.now() + 60 * DAY, id); note = '✅ أُبقي (لن يُقترح قبل 60 يوماً).'; }
+      if (arg === 'd' && id) { this.run(`UPDATE sources SET tier='daily' WHERE id=?`, id); note = '📉 صار يُجلب مرة يومياً.'; }
+      if (arg === 'o' && id) { this.srcFromRepo(id); note = '↩ أُعيد للجلب.'; }
+      if (arg === 'auto' && ad.owner) { const on = (this.one(`SELECT v FROM meta WHERE k='sr_auto'`) || {}).v === '1'; this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('sr_auto',?)`, on ? '0' : '1'); }
+      if (arg === 'all') { const S = this.srcSuggest(); let a = 0, dd = 0; for (const r of S.sug) { if (r.cat === 'weak') { this.run(`UPDATE sources SET tier='daily' WHERE id=?`, r.id); dd++; } else { this.srcToRepo(r.id, this.srcCatName(r.cat) + ': ' + r.why); a++; } } note = `✅ نُفّذ: ${a} إلى المستودع • ${dd} مرة يومياً.`; }
+      const S = this.srcSuggest();
+      if (arg === 's' || ((arg === 'a' || arg === 'k' || arg === 'd') && parts[3] === 's')) {
+        const page = arg === 's' ? Math.max(0, id || 0) : 0, rows = S.sug.slice(page * 6, page * 6 + 6);
+        text = `🧹 مقترحات التنظيف: ${S.sug.length}${note ? '\n' + note : ''}\n\n` + (rows.map((r, i) => `${i + 1}) ${String(r.name || r.value).slice(0, 35)}\n   ${this.srcCatName(r.cat)} — ${r.why}${r.last ? ` • آخر فائدة ${r.last}` : ''}`).join('\n') || 'لا مقترحات الآن 👌');
+        const nav = []; if (page > 0) nav.push({ text: '➡ السابق', callback_data: `sr:s:${page - 1}` }); if (S.sug.length > (page + 1) * 6) nav.push({ text: 'التالي ⬅', callback_data: `sr:s:${page + 1}` });
+        kb = [...rows.map((r, i) => [{ text: `${i + 1}) 🗄`, callback_data: `sr:a:${r.id}:s` }, { text: '✅ أبقِه', callback_data: `sr:k:${r.id}:s` }, { text: '📉 يومياً', callback_data: `sr:d:${r.id}:s` }]), ...(nav.length ? [nav] : []), ...(S.sug.length ? [[{ text: `🗄 نفّذ كل المقترحات (${S.sug.length})`, callback_data: 'sr:all' }]] : []), [{ text: '🗄 المستودع', callback_data: 'sr' }]];
+        return this.botShow(chat, mid, text, kb);
+      }
+      if (arg === 'r' || arg === 'o') {
+        const page = arg === 'r' ? Math.max(0, id || 0) : 0;
+        const rows = this.q(`SELECT id, name, value, repo_why, repo_at FROM sources WHERE repo=1 ORDER BY repo_at DESC LIMIT 9 OFFSET ?`, page * 8);
+        text = `🗄 المستودع: ${n(`SELECT COUNT(*) n FROM sources WHERE repo=1`)} مصدراً\nلا تُجلب، وتُفحص فحصاً خفيفاً أول كل شهر؛ ما يعود للنشاط يظهر لك «♻️».${note ? '\n' + note : ''}\n\n` + (rows.slice(0, 8).map((r, i) => `${i + 1}) ${String(r.name || r.value).slice(0, 35)}\n   ${String(r.repo_why || '').slice(0, 80)} • منذ ${new Date((r.repo_at || 0) + 3 * 3600e3).toISOString().slice(0, 10)}`).join('\n') || 'فارغ.');
+        const nav = []; if (page > 0) nav.push({ text: '➡ السابق', callback_data: `sr:r:${page - 1}` }); if (rows.length > 8) nav.push({ text: 'التالي ⬅', callback_data: `sr:r:${page + 1}` });
+        kb = [...rows.slice(0, 8).map((r, i) => [{ text: `${i + 1}) ↩ أعِده للجلب`, callback_data: 'sr:o:' + r.id }]), ...(nav.length ? [nav] : []), [{ text: '🗄 المستودع', callback_data: 'sr' }]];
+        return this.botShow(chat, mid, text, kb);
+      }
+      const cnt = {}; for (const r of S.list) cnt[r.cat] = (cnt[r.cat] || 0) + 1;
+      const top = S.list.filter(r => r.enabled && !r.repo).sort((a, b) => b.useful - a.useful).slice(0, 10);
+      const repoN = cnt.repo || 0, daily = n(`SELECT COUNT(*) n FROM sources WHERE tier='daily' AND enabled=1`);
+      const saved = repoN * 24 * 30 + daily * 23 * 30;
+      const auto = (this.one(`SELECT v FROM meta WHERE k='sr_auto'`) || {}).v === '1';
+      text = `🗄 مستودع المصادر — تقييم آخر 30 يوماً\n` + (S.dataDays < 14 ? `⏳ البيانات تغطي ${S.dataDays} يوماً فقط؛ يبدأ الاقتراح بعد 14 يوماً (60 للمصادر اليدوية والموثوقة).\n` : '') + `\n` +
+        ['top', 'good', 'weak', 'relay', 'useless', 'idle', 'new', 'revive', 'repo'].filter(c => cnt[c]).map(c => `${this.srcCatName(c)}: ${cnt[c]}`).join('\n') +
+        `\n📉 مرة يومياً: ${daily}\n\n💾 التوفير: نحو ${saved.toLocaleString('en')} طلب جلب شهرياً (${repoN} في المستودع)\n\n🏆 الأنفع (فرص/ملفات مفيدة):\n` +
+        (top.map((r, i) => `${i + 1}. ${String(r.name || r.value).slice(0, 30)} — ${r.useful}`).join('\n') || '—') + (note ? '\n\n' + note : '');
+      kb = [[{ text: `🧹 المقترحات (${S.sug.length})`, callback_data: 'sr:s:0' }, { text: `🗄 المستودع (${repoN})`, callback_data: 'sr:r:0' }],
+        ...(S.revive.length ? [[{ text: `♻️ عاد للنشاط (${S.revive.length})`, callback_data: 'sr:r:0' }]] : []),
+        ...(ad.owner ? [[{ text: `⚙️ النقل التلقائي: ${auto ? 'مفعّل' : 'معطّل'}`, callback_data: 'sr:auto' }]] : []),
+        [{ text: '🔄 تحديث', callback_data: 'sr' }, { text: '📡 المصادر', callback_data: 'src' }]];
     } else if (k === 'lq') {
       const rt = ['unk', 'prot', 'free'].includes(arg) ? arg : 'unk', page = Math.max(0, +v.split(':')[2] || 0);
       const rows = this.q(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, provider FROM learn WHERE ftype IS NOT NULL AND rights=? AND hidden=0 ORDER BY id DESC LIMIT 9 OFFSET ?`, rt, page * 8);
@@ -1493,7 +1615,7 @@ export class Db {
     const qw = nrm(String(b.q || '')).split(/\s+/).filter(w => w.length >= 2).slice(0, 6);
     const all = admin && !!b.all;
     const now = Date.now(), okDl = new Date(now - DAY).toISOString().slice(0, 10);
-    const rows = this.q(`SELECT id,title,provider,lang,free,cert,deadline,link,url,text,posted,ftype,fsize,howto,specs,hay,reports,hidden FROM learn
+    const rows = this.q(`SELECT id,title,provider,lang,free,cert,deadline,link,url,text,posted,ftype,fsize,howto,specs,hay,reports,hidden,section,gmsg FROM learn
       WHERE ${all ? '' : 'hidden=0 AND '}created > ? AND (deadline IS NULL OR deadline='' OR deadline >= ?)`, now - 400 * DAY, okDl);
     const names = LABELS.specs || {};
     const out = [];
@@ -1519,7 +1641,8 @@ export class Db {
       items: out.slice(0, cap).map(([sc, r, why]) => ({
         id: r.id, t: r.title, p: r.provider, l: r.lang, f: r.free, c: r.cert, d: r.deadline || '', a: r.link || r.url, u: r.url,
         x: String(r.text || '').slice(0, 220), d0: r.posted, ft: r.ftype || '', fs: r.fsize || '',
-        h: String(r.link || '').startsWith('https://t.me/wazifati_lib') ? '' : (r.howto || ''),   // ملف صار في القناة: لا حاجة لطريق البوت
+        h: String(r.link || '').startsWith('https://t.me/wazifati_lib') || r.gmsg ? '' : (r.howto || ''),   // ملف صار في القناة/المجموعة: لا حاجة لطريق البوت
+        sc: r.section ? String(r.section).split(' ← ')[0] : '',
         w: why.join('، '), hid: r.hidden ? 1 : 0, rp: r.reports || 0,
       })),
     });
@@ -1560,6 +1683,8 @@ export class Db {
       k1, url, f ? (post.open || url) : li.link, title, prov, li.lang, li.free, li.cert, dl, skills, text.slice(0, 1500), posted, now, prov,
       f ? (String(f.name).split('.').pop() || 'file').toLowerCase().slice(0, 8) : null, f ? String(f.size || '').slice(0, 20) : null, post.howto ? String(post.howto).slice(0, 200) : null, tg.specs, tg.hay);
     if (f && post.rights) this.run(`UPDATE learn SET rights=?, doctype=?, publisher=?, arch=? WHERE k1=?`, String(post.rights).slice(0, 5), String(post.doctype || '').slice(0, 10), String(post.publisher || '').slice(0, 40), +post.arch || null, k1);
+    // 3.10: قسم البوت الأصلي (مسار الضغطات) ← وسم + اختصاص + موضوع المكتبة
+    if (post.howto) { const sc = this.secOf(post.howto, prov); if (sc) { this.run(`UPDATE learn SET section=?, sec=? WHERE k1=?`, sc.path, sc.key, k1); const sm = this.secSpec(sc.key); if (sm) this.run(`UPDATE learn SET specs=? WHERE k1=?`, ',' + sm + ',', k1); } }
     // 3.9: المحتوى الديني لا يظهر إلا بموافقة الأدمن أو من مصدر ديني موثوق؛ والمحجوب لا يظهر
     const mo = moderate(text, { title }, { learn: 1, kw: this.modKw(), relok: this.srcRelok(post._sid) });
     if (mo.level) { this.run(`UPDATE learn SET hidden=?, mod_why=? WHERE k1=?`, mo.level === 2 ? 6 : 5, mo.why.join(' • ').slice(0, 200), k1); this.evAdd(mo.level === 2 ? 'mod_block' : 'mod_hold', 'learn'); }
@@ -1573,8 +1698,8 @@ export class Db {
     const okDl = new Date(now - DAY).toISOString().slice(0, 10);
     const base = `hidden=0 AND created > ? AND (deadline IS NULL OR deadline='' OR deadline >= ?)`;
     const total = this.one(`SELECT COUNT(*) AS n FROM learn WHERE ${base}`, now - 400 * DAY, okDl).n;
-    const rows = this.q(`SELECT id,title,provider,lang,free,cert,deadline,skills,link,url,text,posted,ftype,fsize,howto FROM learn WHERE ${base} ORDER BY posted DESC LIMIT ?`, now - 400 * DAY, okDl, user ? 3000 : 10);
-    return json({ now, guest: !user, locked: user ? 0 : Math.max(0, total - 10), items: rows.map(r => ({ id: r.id, t: r.title, p: r.provider, l: r.lang, f: r.free, c: r.cert, d: r.deadline || '', s: r.skills || '', a: r.link || r.url, u: r.url, x: (r.text || '').slice(0, 600), d0: r.posted, ft: r.ftype || '', fs: r.fsize || '', h: r.howto || '' })) });
+    const rows = this.q(`SELECT id,title,provider,lang,free,cert,deadline,skills,link,url,text,posted,ftype,fsize,howto,section FROM learn WHERE ${base} ORDER BY posted DESC LIMIT ?`, now - 400 * DAY, okDl, user ? 3000 : 10);
+    return json({ now, guest: !user, locked: user ? 0 : Math.max(0, total - 10), items: rows.map(r => ({ id: r.id, t: r.title, p: r.provider, l: r.lang, f: r.free, c: r.cert, d: r.deadline || '', s: r.skills || '', a: r.link || r.url, u: r.url, x: (r.text || '').slice(0, 600), d0: r.posted, ft: r.ftype || '', fs: r.fsize || '', h: r.howto || '', sc: r.section ? String(r.section).split(' ← ')[0] : '' })) });
   }
 
   markSeen(url) { if (url) this.run(`INSERT OR REPLACE INTO seen(url,at) VALUES(?,?)`, url, Date.now()); }
@@ -1628,6 +1753,7 @@ export class Db {
     const sp = b.sourceId ? (this.one(`SELECT purpose FROM sources WHERE id=?`, b.sourceId) || {}).purpose : '';
     for (const post of (b.posts || []).slice(0, 60)) { const r = this.addJob(post, sp === 'learn' ? { purpose: 'learn', sid: +b.sourceId || 0 } : { sid: +b.sourceId || 0 }); out[r] = (out[r] || 0) + 1; }
     if (b.sourceId) for (const k of ['added', 'notjob', 'short', 'dup', 'expired', 'learn', 'held', 'blocked']) if (out[k]) this.evAdd('src_' + k, String(b.sourceId), out[k]);
+    if (b.sourceId && out.added && (this.one(`SELECT repo FROM sources WHERE id=?`, +b.sourceId) || {}).repo) this.evAdd('probe_added', String(b.sourceId), out.added);
     if (b.sourceId && out.added) this.run(`UPDATE sources SET total = total + ? WHERE id=?`, out.added, b.sourceId);
     if (b.sourceId && out.learn) this.run(`UPDATE sources SET learn_total = COALESCE(learn_total,0) + ? WHERE id=?`, out.learn, b.sourceId);
     if (b.sourceId && out.notjob) this.run(`UPDATE sources SET rejected = COALESCE(rejected,0) + ? WHERE id=?`, out.notjob, b.sourceId);
@@ -1771,8 +1897,22 @@ export class Db {
     return json({ ok: true });
   }
 
+  /** 3.10: مصادر الجولة: النشطة + «مرة يومياً» إن مرّ يوم + فحص شهري خفيف لما في المستودع */
+  sourcesForRun() {
+    const now = Date.now();
+    const rows = this.q(`SELECT * FROM sources WHERE enabled=1 AND pending=0 AND (tier IS NULL OR tier<>'daily' OR COALESCE(last_run,0) < ?) ORDER BY id`, now - 20 * 3600e3);
+    const month = new Date(now + 3 * 3600e3).toISOString().slice(0, 7);
+    if ((this.one(`SELECT v FROM meta WHERE k='repo_probe'`) || {}).v !== month && new Date(now + 3 * 3600e3).getUTCDate() <= 3) {
+      const probe = this.q(`SELECT * FROM sources WHERE repo=1 AND kind IN ('tg','web','rss') ORDER BY id LIMIT 80`).map(r => ({ ...r, probe: 1 }));
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('repo_probe',?)`, month);
+      return [...rows, ...probe];
+    }
+    return rows;
+  }
+
   report(b) {
     const id = +b.id;
+    this.run(`UPDATE sources SET last_run=?, created=COALESCE(created, ?) WHERE id=?`, Date.now(), Date.now(), id);
     if (b.resolved && b.resolved.kind) {
       const { kind, value } = b.resolved;
       const nk = sourceKey(kind, value);
@@ -2574,6 +2714,9 @@ export class Db {
     try { out.apk = await this.apkPin(cfg, origin); } catch (e) { out.apk = String(e).slice(0, 100); }
     try { await this.subsDaily(cfg); } catch (_) { /* */ }
     out.review = await this.reviewTick();
+    try { this.secBackfill(); } catch (_) { /* */ }
+    try { await this.srcWeekly(); } catch (_) { /* */ }
+    try { await this.libIndexes(); } catch (_) { /* */ }
     out.daily = this.subDaily();
     if (out.daily) { try { await this.ctx.storage.setAlarm(Date.now() + 5e3); } catch (_) { /* */ } }
     if (!cfg.on) return json({ ...out, off: true });
@@ -2696,7 +2839,7 @@ export class Db {
     const sp = String(r.specs || '').split(',').filter(Boolean).slice(0, 3).map(k => tag(String(LABELS.specs[k] || k).split(/\s+و|،/)[0].trim()));
     const L = { ar: 'عربي', en: 'إنجليزي', 'ar,en': 'عربي/إنجليزي' };
     const R = { free: '✅ #مجاني', prot: `⚠️ #محمي${r.publisher ? ' — ' + esc(r.publisher) : ''}`, unk: '❔ #غير_معروف' };
-    return [`📘 <b>${esc(r.title)}</b>`, [(sp.length ? '🎓 ' + sp.join(' ') : ''), `📄 ${esc(r.doctype || 'ملف')}`, `🌐 ${L[r.lang] || 'عربي'}`, r.fsize ? esc(r.fsize) : ''].filter(Boolean).join(' • '), R[r.rights || 'unk']].join('\n').slice(0, 1000);
+    return [`📘 <b>${esc(r.title)}</b>`, r.sec ? `📁 ${tag(r.section ? String(r.section).split(' ← ')[0] : r.sec)}` : '', [(sp.length ? '🎓 ' + sp.join(' ') : ''), `📄 ${esc(r.doctype || 'ملف')}`, `🌐 ${L[r.lang] || 'عربي'}`, r.fsize ? esc(r.fsize) : ''].filter(Boolean).join(' • '), R[r.rights || 'unk']].filter(Boolean).join('\n').slice(0, 1000);
   }
 
   /** تصنيف دفعة ملفات جديدة (من حساب القراءة قبل الأرشفة) */
@@ -2746,7 +2889,9 @@ export class Db {
     const pick = (sql, n, ...a) => this.q(sql + ` LIMIT ${n}`, ...a).map(r => ({ ...r, caption: this.libCaption(r) }));
     const msgOf = l => { const m = String(l || '').match(/\/(\d+)$/); return m ? +m[1] : 0; };
     const backfill = pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, link FROM learn INDEXED BY learn_bf WHERE ftype IS NOT NULL AND arch IS NULL AND link LIKE ?`, 120, libRe + '%').map(r => ({ ...r, libmsg: msgOf(r.link) }));
-    const publish = heavy ? pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, arch FROM learn WHERE rights='free' AND arch>0 AND (link NOT LIKE ? OR link IS NULL) AND hidden=0`, 40, libRe + '%') : [];
+    // 3.10: النشر الجديد يذهب لمجموعة المكتبة (libGroupTasks)؛ القناة القديمة لا تستقبل جديداً
+    const grp = !!this.libGroup();
+    const publish = heavy && !grp ? pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, arch FROM learn WHERE rights='free' AND arch>0 AND (link NOT LIKE ? OR link IS NULL) AND hidden=0`, 40, libRe + '%') : [];
     const unpublish = heavy ? this.q(`SELECT id, link FROM learn WHERE (rights<>'free' OR hidden IN (5,6)) AND link LIKE ? AND arch>0 LIMIT 100`, libRe + '%').map(r => ({ id: r.id, libmsg: msgOf(r.link) })) : [];
     const botcopy = botcopy0();
     // الفهرس: لكل اختصاص آخر 40 ملفاً مجانياً منشوراً
@@ -2758,7 +2903,7 @@ export class Db {
       if (rows.length) idx[s.id] = `📑 <b>فهرس ${esc(s.name)}</b> (${rows.length})\n\n` + rows.map((r, i) => `${i + 1}. <a href="${r.link}">${esc(String(r.title).slice(0, 70))}</a>`).join('\n');
     }
     const idxIds = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_idx'`) || {}).v || '{}');
-    const idxDirty = heavy && ((this.one(`SELECT v FROM meta WHERE k='lib_idx_dirty'`) || {}).v === '1' || !Object.keys(idxIds).length);
+    const idxDirty = heavy && !grp && ((this.one(`SELECT v FROM meta WHERE k='lib_idx_dirty'`) || {}).v === '1' || !Object.keys(idxIds).length);
     const restore = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
     return json({ cfg, backfill, publish, unpublish, botcopy, index: idxDirty ? idx : null, idxIds, names: Object.fromEntries(SPECS.map(s => [s.id, s.name])), restore });
   }
@@ -2790,16 +2935,24 @@ export class Db {
 
   libSetRights(id, rights) {
     this.run(`UPDATE learn SET rights=?, pub_req=? WHERE id=?`, rights, rights === 'free' ? 1 : 0, +id);
-    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_idx_dirty','1')`);
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_idx_dirty','1'),('lib_regroup','1')`);
     return { ok: true };
   }
 
   /** مكتبة اختصاص مشترك البوت: الملفات المجانية المطابقة */
-  libForSub(s, page) {
+  libForSub(s, page, secId) {
     const sp = s.specs === 'all' ? null : String(s.specs || '').split(',').filter(Boolean);
-    const rows = this.q(`SELECT id, title, specs, doctype, lang, fsize, link, bot_fid FROM learn WHERE rights='free' AND hidden=0 AND (bot_fid IS NOT NULL OR link LIKE ?) ORDER BY id DESC LIMIT 600`, `https://t.me/${this.libCfg().lib}/%`)
-      .filter(r => !sp || sp.some(x => String(r.specs || '').includes(',' + x + ',')));
-    return { items: rows.slice(page * 8, page * 8 + 8), more: rows.length > page * 8 + 8, total: rows.length };
+    let rows = this.q(`SELECT id, title, specs, doctype, lang, fsize, link, bot_fid, sec FROM learn WHERE rights='free' AND hidden=0 AND nolib=0 AND (bot_fid IS NOT NULL OR gmsg>0 OR link LIKE ?) ORDER BY id DESC LIMIT 600`, `https://t.me/${this.libCfg().lib}/%`)
+      .filter(r => (!sp || sp.some(x => String(r.specs || '').includes(',' + x + ','))) && !(r.sec && this.secMapOf(r.sec) === 'hide'));
+    // 3.10: الأقسام الموجودة في نتائج المشترك (للتصفية)
+    const cnt = {}; for (const r of rows) if (r.sec) cnt[r.sec] = (cnt[r.sec] || 0) + 1;
+    const secs = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, n]) => ({ ...(this.one(`SELECT id, title FROM lib_secs WHERE key=?`, k) || {}), n })).filter(x => x.id);
+    const total = rows.length;
+    if (secId) { const k = (this.one(`SELECT key FROM lib_secs WHERE id=?`, +secId) || {}).key; rows = rows.filter(r => r.sec === k); }
+    else rows.sort((a, b) => (a.sec ? 0 : 1) - (b.sec ? 0 : 1) || String(a.sec || '').localeCompare(String(b.sec || '')) || b.id - a.id);
+    const names = Object.fromEntries(this.q(`SELECT key, title FROM lib_secs`).map(x => [x.key, x.title]));
+    for (const r of rows) r.secTitle = r.sec ? names[r.sec] || '' : '';
+    return { items: rows.slice(page * 8, page * 8 + 8), more: rows.length > page * 8 + 8, total, shown: rows.length, secs };
   }
 
   // ===== 3.5: اكتشاف قنوات التوظيف — حساب القراءة يبحث، الخادم يقيّم، الأدمن يقرر =====
@@ -2928,6 +3081,221 @@ export class Db {
   }
 
   /** بحث فوري: يشغّل عملية GitHub إن وُجد GH_TOKEN، وإلا يُسجَّل الطلب لجولة حساب القراءة التالية */
+  // ===== 3.10: أقسام بوتات المكتبات =====
+  /** «افتح البوت ← اضغط: الحماية ← إدارة الحالة ← الصفحة 2» → {path:'الحماية ← إدارة الحالة', key, top} */
+  secOf(howto, bot) {
+    const m = String(howto || '').match(/اضغط:\s*(.+)$/);
+    if (!m) return null;
+    const GEN = /^(القايمه الرييسيه|القايمه|الرييسيه|الصفحه الرييسيه|رجوع|العوده|التالي|السابق|المزيد|الصفحه \d+|المكتبه|start|menu|main menu|home|back|next|more)$/i;
+    const parts = m[1].split('←').map(x => x.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N})]+$/gu, '').trim()).filter(x => x && !GEN.test(norm(x)));
+    if (!parts.length) return null;
+    const top = parts[0].slice(0, 60);
+    const key = norm(top).replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!key) return null;
+    const exists = this.one(`SELECT id FROM lib_secs WHERE key=?`, key);
+    if (!exists) {
+      // ربط تلقائي إن طابق اسم القسم اختصاصاً واحداً بوضوح
+      const hits = SPECS.filter(sp => sp.re.test(' ' + key + ' ')).map(sp => sp.id);
+      this.run(`INSERT OR IGNORE INTO lib_secs(key,title,bot,n,auto,created) VALUES(?,?,?,0,?,?)`, key, top, String(bot || '').slice(0, 60), hits.length === 1 ? hits[0] : null, Date.now());
+    }
+    this.run(`UPDATE lib_secs SET n=n+1 WHERE key=?`, key);
+    return { path: parts.slice(0, 4).join(' ← ').slice(0, 160), key, top };
+  }
+  /** مرة واحدة على دفعات: استخراج القسم من howto للملفات القديمة */
+  secBackfill() {
+    if ((this.one(`SELECT v FROM meta WHERE k='sec_bf'`) || {}).v === 'done') return;
+    const last = +((this.one(`SELECT v FROM meta WHERE k='sec_bf'`) || {}).v || 0);
+    const rows = this.q(`SELECT id, howto, provider FROM learn WHERE id>? AND howto IS NOT NULL ORDER BY id LIMIT 400`, last);
+    for (const r of rows) { const sc = this.secOf(r.howto, r.provider); if (sc) { this.run(`UPDATE learn SET section=?, sec=? WHERE id=?`, sc.path, sc.key, r.id); const sm = this.secSpec(sc.key); if (sm) this.run(`UPDATE learn SET specs=? WHERE id=?`, ',' + sm + ',', r.id); } }
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('sec_bf',?)`, rows.length < 400 ? 'done' : String(rows[rows.length - 1].id));
+    if (rows.length < 400) this.ctx.waitUntil(this.secAsk());
+  }
+  /** يسأل الأدمن مرة واحدة عن الأقسام غير الواضحة (الأكثر ملفات أولاً) */
+  async secAsk() {
+    const n = (this.one(`SELECT COUNT(*) n FROM lib_secs WHERE map IS NULL AND auto IS NULL AND asked=0 AND n>=3`) || {}).n || 0;
+    if (!n) return;
+    this.run(`UPDATE lib_secs SET asked=1 WHERE map IS NULL AND auto IS NULL AND asked=0 AND n>=3`);
+    return this.notifyAdmins(`📁 ${n} قسماً جديداً من بوتات المكتبات يحتاج ربطاً باختصاص (أو يبقى قسماً مستقلاً).\nافتح: 🛠 لوحة التحكم ← 📚 المكتبة ← 📁 أقسام المكتبة`);
+  }
+  secPending() { return (this.one(`SELECT COUNT(*) n FROM lib_secs WHERE map IS NULL AND auto IS NULL`) || {}).n || 0; }
+  miscCount() { return (this.one(`SELECT COUNT(*) n FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND sec IS NULL AND (specs IS NULL OR specs IN ('', ',', ',other,'))`) || {}).n || 0; }
+  secMapLabel(m) { return m === 'own' ? '📁 مستقل' : m === 'hide' ? '🗑 مخفي' : String(LABELS.specs[m] || m); }
+  secMapOf(key) {
+    const r = this.one(`SELECT map, auto FROM lib_secs WHERE key=?`, key);
+    return r ? (r.map || r.auto || 'own') : 'own';
+  }
+  /** اختصاص القسم (إن رُبط باختصاص) */
+  secSpec(key) { const m = this.secMapOf(key); return m && !['own', 'hide'].includes(m) ? m : null; }
+  /** موضوع المجموعة لملف: P:اختصاص، S:قسم مستقل، X:misc متفرقات؛ null = لا يُنشر */
+  topicFor(r) {
+    if (r.nolib) return null;
+    if (r.sec) {
+      const m = this.secMapOf(r.sec);
+      if (m === 'hide') return null;
+      if (m === 'own') return 'S:' + r.sec;
+      return 'P:' + m;
+    }
+    const sp = String(r.specs || '').split(',').filter(x => x && x !== 'other')[0];
+    return sp ? 'P:' + sp : 'X:misc';
+  }
+  topicTitle(key) {
+    const SI = { engineering: '🏗', oil: '🛢', meal: '📊', admin: '🗂', hr: '👥', finance: '💰', logistics: '🚚', protection: '🛡', health: '🩺', wash: '💧', livelihoods: '🌾', education: '📚', it: '💻', media: '📣', legal: '⚖️', drivers: '🚗', sales: '🛒', management: '📋', training: '🎓' };
+    if (key === 'X:misc') return '📂 متفرقات';
+    if (key.startsWith('P:')) { const id = key.slice(2); return `${SI[id] || '📁'} ${String(LABELS.specs[id] || id).slice(0, 120)}`; }
+    const t = (this.one(`SELECT title FROM lib_secs WHERE key=?`, key.slice(2)) || {}).title || key.slice(2);
+    return ('📁 ' + t).slice(0, 128);
+  }
+  libGroup() { return (this.one(`SELECT v FROM meta WHERE k='lib_group'`) || {}).v || 'wazifati_library'; }
+  /** ينشئ موضوع المجموعة إن لم يوجد (Bot API) ويعيد رقمه */
+  async topicThread(key) {
+    const g = this.libGroup();
+    const t = this.one(`SELECT thread FROM lib_topics WHERE key=? AND chat=?`, key, g);
+    if (t && t.thread) return t.thread;
+    const colors = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
+    const r = await this.tgApi('createForumTopic', { chat_id: '@' + g, name: this.topicTitle(key), icon_color: colors[Math.abs([...key].reduce((a, c) => a + c.charCodeAt(0), 0)) % colors.length] });
+    if (!r.ok) {
+      const e = String(r.description || '');
+      if ((this.one(`SELECT v FROM meta WHERE k='lib_group_err'`) || {}).v !== e) { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_group_err',?)`, e); this.ctx.waitUntil(this.notifyAdmins(`⚠️ تعذّر إنشاء موضوع في مكتبة وظيفتي (@${g}): ${e}\nتأكد أن البوت مشرف فيها بصلاحية «إدارة المواضيع»، وأن «المواضيع» مفعّلة.`)); }
+      return 0;
+    }
+    this.run(`INSERT OR REPLACE INTO lib_topics(key,title,thread,chat,n,dirty,created) VALUES(?,?,?,?,0,1,?)`, key, this.topicTitle(key), r.result.message_thread_id, g, Date.now());
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_home_dirty','1')`);
+    this.evAdd('lib_topic');
+    return r.result.message_thread_id;
+  }
+  /** مهام النقل/النشر في مجموعة المكتبة لحساب القراءة (150 في الجولة) */
+  async libGroupTasks() {
+    const g = this.libGroup(), out = [], drop0 = [];
+    // الإعداد لمرة واحدة: الأعضاء للقراءة فقط
+    if ((this.one(`SELECT v FROM meta WHERE k='lib_group_setup'`) || {}).v !== g) {
+      const r = await this.tgApi('setChatPermissions', { chat_id: '@' + g, permissions: { can_send_messages: false, can_send_audios: false, can_send_documents: false, can_send_photos: false, can_send_videos: false, can_send_video_notes: false, can_send_voice_notes: false, can_send_polls: false, can_send_other_messages: false, can_add_web_page_previews: false, can_change_info: false, can_invite_users: true, can_pin_messages: false, can_manage_topics: false }, use_independent_chat_permissions: true });
+      if (r.ok) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_group_setup',?)`, g);
+    }
+    // القراءات: الجديد فقط (فهرس جزئي صغير)، والمسح الكامل فقط بعد تغيير ربط قسم/ملف
+    const full = (this.one(`SELECT v FROM meta WHERE k='lib_regroup'`) || {}).v === '1';
+    const cols = `id, title, specs, doctype, lang, rights, publisher, fsize, arch, sec, section, gmsg, gtopic, nolib`;
+    const rows = full ? this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 ORDER BY id LIMIT 5000`)
+      : this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL ORDER BY id LIMIT 400`);
+    if (full) this.run(`DELETE FROM meta WHERE k='lib_regroup'`);
+    for (const r of rows) {
+      if (out.length >= 150) break;
+      const tk = this.topicFor(r);
+      if (!tk) { if (r.gmsg) drop0.push({ id: r.id, gmsg: r.gmsg }); continue; }
+      if (r.gmsg && r.gtopic === tk) continue;
+      const th = await this.topicThread(tk);
+      if (!th) break;
+      out.push({ id: r.id, arch: r.arch, thread: th, topic: tk, old: r.gmsg || 0, caption: this.libCaption(r) });
+    }
+    // ما يجب حذفه من المجموعة: صار محمياً/محجوباً/مخفياً
+    const drop = [...drop0.slice(0, 100), ...(full || (this.one(`SELECT v FROM meta WHERE k='lib_dropchk'`) || {}).v !== this.dayDm() ? (this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_dropchk',?)`, this.dayDm()), this.q(`SELECT id, gmsg FROM learn INDEXED BY learn_gm WHERE gmsg>0 AND (rights<>'free' OR hidden<>0 OR nolib=1) LIMIT 100`)) : [])];
+    const hide = (this.one(`SELECT v FROM meta WHERE k='lib_group_hidden'`) || {}).v !== g && +((this.one(`SELECT v FROM meta WHERE k='lib_group_hide_try'`) || {}).v || 0) < Date.now() - DAY;
+    return { group: g, post: out, drop, hide: hide ? 1 : 0 };
+  }
+  async libGroupDone(b) {
+    const g = this.libGroup();
+    let n = 0;
+    for (const x of b.posted || []) {
+      this.run(`UPDATE learn SET gmsg=?, gtopic=?, link=? WHERE id=?`, +x.gmsg, String(x.topic), `https://t.me/${g}/${+x.gmsg}`, +x.id);
+      this.run(`UPDATE lib_topics SET dirty=1 WHERE key=?`, String(x.topic)); n++;
+    }
+    for (const id of b.dropped || []) this.run(`UPDATE learn SET gmsg=NULL, gtopic=NULL, link=url WHERE id=?`, +id);
+    if (b.hidden === 1) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_group_hidden',?)`, g);
+    if (b.hidden === 0) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_group_hide_try',?)`, String(Date.now()));
+    if (n) this.evAdd('lib_group', '', n);
+    if (n || (b.dropped || []).length) this.ctx.waitUntil(this.libIndexes());
+    return json({ ok: true });
+  }
+  /** فهرس مثبّت في كل موضوع + «ابدأ من هنا» في العام (5 مواضيع في كل مرة) */
+  async libIndexes() {
+    const g = this.libGroup(), esc = x => String(x || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    for (const t of this.q(`SELECT * FROM lib_topics WHERE chat=? AND dirty=1 LIMIT 5`, g)) {
+      const files = this.q(`SELECT title, gmsg, section FROM learn WHERE gtopic=? AND gmsg>0 ORDER BY id DESC LIMIT 45`, t.key);
+      const total = (this.one(`SELECT COUNT(*) n FROM learn WHERE gtopic=? AND gmsg>0`, t.key) || {}).n || 0;
+      const txt = `📑 <b>فهرس ${esc(t.title)}</b> — ${total} ملفاً\n\n` + files.map(f => `• <a href="https://t.me/${g}/${f.gmsg}">${esc(String(f.title).slice(0, 60))}</a>`).join('\n') + (total > 45 ? `\n\n…وأقدم منها في الموضوع نفسه` : '');
+      let ok = false;
+      if (t.idx_msg) ok = (await this.tgApi('editMessageText', { chat_id: '@' + g, message_id: t.idx_msg, text: txt.slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true })).ok;
+      if (!ok) {
+        const r = await this.tgApi('sendMessage', { chat_id: '@' + g, message_thread_id: t.thread, text: txt.slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true, disable_notification: true });
+        if (r.ok) { this.run(`UPDATE lib_topics SET idx_msg=? WHERE key=?`, r.result.message_id, t.key); await this.tgApi('pinChatMessage', { chat_id: '@' + g, message_id: r.result.message_id, disable_notification: true }); }
+      }
+      this.run(`UPDATE lib_topics SET dirty=0, n=? WHERE key=?`, total, t.key);
+    }
+    if ((this.one(`SELECT v FROM meta WHERE k='lib_home_dirty'`) || {}).v === '1') {
+      const tops = this.q(`SELECT key, title, thread, n FROM lib_topics WHERE chat=? ORDER BY (key='X:misc'), title`, g);
+      const bot = this.botUser();
+      const txt = `📚 <b>مكتبة وظيفتي</b> — ابدأ من هنا\nكتب وأدلة ونماذج مجانية مرتّبة حسب الاختصاص، تتجدد تلقائياً.\n\n` + tops.map(t => `<a href="https://t.me/${g}/${t.thread}">${esc(t.title)}</a> (${t.n || 0})`).join('\n') +
+        `\n\n🔔 فرص عمل اختصاصك تصلك في الخاص: @${bot}\n📲 تطبيق وظيفتي: ${SITE}/download?from=lib`;
+      const hm = +((this.one(`SELECT v FROM meta WHERE k='lib_home_msg'`) || {}).v || 0);
+      let ok = false;
+      if (hm) ok = (await this.tgApi('editMessageText', { chat_id: '@' + g, message_id: hm, text: txt.slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true })).ok;
+      if (!ok) { const r = await this.tgApi('sendMessage', { chat_id: '@' + g, text: txt.slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true, disable_notification: true }); if (r.ok) { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_home_msg',?)`, String(r.result.message_id)); await this.tgApi('pinChatMessage', { chat_id: '@' + g, message_id: r.result.message_id, disable_notification: true }); } }
+      this.run(`DELETE FROM meta WHERE k='lib_home_dirty'`);
+    }
+    // بعد اكتمال النقل: رسالة في القناة القديمة توجّه للمكتبة الجديدة (مرة واحدة)
+    const left = (this.one(`SELECT COUNT(*) n FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL`) || {}).n || 0;
+    if (!left && (this.one(`SELECT v FROM meta WHERE k='lib_moved'`) || {}).v !== g && (this.one(`SELECT COUNT(*) n FROM learn WHERE gmsg>0`) || {}).n > 0) {
+      const old = this.libCfg().lib;
+      const r = await this.tgApi('sendMessage', { chat_id: '@' + old, text: `📚 انتقلت مكتبة وظيفتي إلى مجموعة مرتّبة بالأقسام (كل اختصاص في موضوع مستقل):\nhttps://t.me/${g}\n\nالملفات هنا تبقى متاحة، والجديد يُنشر هناك فقط.`, disable_web_page_preview: true });
+      if (r.ok) await this.tgApi('pinChatMessage', { chat_id: '@' + old, message_id: r.result.message_id });
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_moved',?)`, g);
+      this.ctx.waitUntil(this.notifyAdmins(`✅ اكتمل نقل المكتبة إلى @${g}، وثُبّتت رسالة التوجيه في @${old}.`));
+    }
+  }
+
+  // ===== 3.10: مستودع المصادر =====
+  srcEval() {
+    const by = k => Object.fromEntries(this.evBy(k, 30).map(x => [x.v, x.n]));
+    const ad = by('src_added'), du = by('src_dup'), nj = by('src_notjob'), bl = by('src_blocked'), rj = by('src_rej'), fl = by('src_flag'), sh = by('src_short'), le = by('src_learn'), pr = by('probe_added');
+    const first = (this.one(`SELECT MIN(day) d FROM ev WHERE k='src_added'`) || {}).d;
+    const dataDays = first ? Math.round((Date.parse(this.dayDm(0)) - Date.parse(first)) / DAY) : 0;
+    const lastAdd = Object.fromEntries(this.q(`SELECT v, MAX(day) d FROM ev WHERE k IN ('src_added','src_learn') AND day>? GROUP BY v`, this.dayDm(60)).map(x => [x.v, x.d]));
+    const discIds = new Set(this.q(`SELECT source_id FROM disc WHERE source_id IS NOT NULL`).map(x => String(x.source_id)));
+    const files = Object.fromEntries(this.q(`SELECT src, COUNT(*) n, SUM(rights='free') f FROM learn WHERE created>? AND ftype IS NOT NULL GROUP BY src`, Date.now() - 30 * DAY).map(x => [x.src, x]));
+    const out = [];
+    for (const r of this.q(`SELECT id, kind, value, name, enabled, trust, tn, tier, repo, relok, keep_until, purpose, created FROM sources WHERE pending=0 AND kind<>'tgbot'`)) {
+      const k = String(r.id), a = ad[k] || 0, d = du[k] || 0, bad = (nj[k] || 0) + (bl[k] || 0) + 3 * ((rj[k] || 0) + (fl[k] || 0)) + (sh[k] || 0);
+      const ingested = a + d + (nj[k] || 0) + (bl[k] || 0) + (sh[k] || 0) + (le[k] || 0);
+      const manual = !discIds.has(k) || r.relok;
+      const need = manual ? 60 : 14;
+      const f = files[r.name] || { n: 0, f: 0 };
+      let cat = 'good', why = '';
+      const learn = r.purpose === 'learn';
+      const useful = learn ? (le[k] || 0) + f.n : a;
+      if (r.repo) cat = pr[k] ? 'revive' : 'repo';
+      else if (dataDays < need || (r.keep_until || 0) > Date.now()) cat = 'new';
+      else if (!ingested && !f.n) { cat = 'idle'; why = 'لم ينشر شيئاً منذ 30 يوماً'; }
+      else if (!learn && ingested >= 10 && d / Math.max(1, a + d) >= 0.9) { cat = 'relay'; why = `${Math.round(100 * d / Math.max(1, a + d))}% من منشوراته مكررة من مصادر أخرى`; }
+      else if (!useful) { cat = 'useless'; why = `${ingested} منشور بلا ${learn ? 'ملف أو مادة' : 'فرصة'} مفيدة`; }
+      else if (!learn && ingested >= 10 && d / Math.max(1, a + d) >= 0.9) { cat = 'relay'; why = `${Math.round(100 * d / (a + d))}% من منشوراته مكررة من مصادر أخرى`; }
+      else if (r.trust != null && r.tn >= 20 && r.trust < 0.3) { cat = 'useless'; why = `ثقته ${Math.round(r.trust * 100)}%`; }
+      else if (useful < 4) { cat = 'weak'; why = `${useful} ${learn ? 'ملف' : 'فرصة'} مفيدة في 30 يوماً`; }
+      else if (useful >= 30 && (r.trust == null || r.trust >= 0.7)) cat = 'top';
+      out.push({ ...r, cat, why, a, d, ingested, useful, last: lastAdd[k] || '', files: f.n, free: f.f || 0 });
+    }
+    return { list: out, dataDays };
+  }
+  srcCatName(c) { return { top: '⭐ ممتاز', good: '✅ جيد', weak: '🟡 ضعيف', relay: '🔁 ناقل', useless: '🔴 غير نافع', idle: '💤 خامل', new: '🆕 بيانات غير كافية', repo: '🗄 في المستودع', revive: '♻️ عاد للنشاط' }[c] || c; }
+  srcSuggest() {
+    const { list, dataDays } = this.srcEval();
+    return { dataDays, sug: list.filter(r => r.enabled && !r.repo && (['relay', 'useless', 'idle'].includes(r.cat) || (r.cat === 'weak' && r.tier !== 'daily'))), revive: list.filter(r => r.cat === 'revive'), list };
+  }
+  srcToRepo(id, why) { this.run(`UPDATE sources SET enabled=0, repo=1, repo_why=?, repo_at=? WHERE id=?`, String(why || '').slice(0, 120), Date.now(), +id); this.evAdd('repo_in'); }
+  srcFromRepo(id) { this.run(`UPDATE sources SET enabled=1, repo=0, repo_why=NULL, tier=NULL, keep_until=? WHERE id=?`, Date.now() + 30 * DAY, +id); this.evAdd('repo_out'); }
+  /** التقرير الأسبوعي (الجمعة 11:00) */
+  async srcWeekly(force) {
+    const now = new Date(Date.now() + 3 * 3600e3), wk = this.dayDm(0);
+    if (!force && (now.getUTCDay() !== 5 || now.getUTCHours() < 11 || (this.one(`SELECT v FROM meta WHERE k='src_weekly'`) || {}).v === wk)) return;
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('src_weekly',?)`, wk);
+    const S = this.srcSuggest();
+    if ((this.one(`SELECT v FROM meta WHERE k='sr_auto'`) || {}).v === '1') {
+      for (const r of S.sug) { if (r.cat === 'weak') this.run(`UPDATE sources SET tier='daily' WHERE id=?`, r.id); else this.srcToRepo(r.id, this.srcCatName(r.cat) + ': ' + r.why); }
+      if (S.sug.length) return this.notifyAdmins(`🧹 تنظيف المصادر التلقائي: ${S.sug.filter(r => r.cat !== 'weak').length} إلى المستودع • ${S.sug.filter(r => r.cat === 'weak').length} صارت مرة يومياً.\nالتفاصيل: 🛠 لوحة التحكم ← 📡 المصادر ← 🗄 مستودع المصادر`);
+      return;
+    }
+    if (!S.sug.length && !S.revive.length) return;
+    return this.notifyAdmins(`🧹 مقترحات تنظيف المصادر هذا الأسبوع: ${S.sug.length}${S.revive.length ? ` • ♻️ عاد للنشاط: ${S.revive.length}` : ''}\nافتح: 🛠 لوحة التحكم ← 📡 المصادر ← 🗄 مستودع المصادر ← «🧹 المقترحات»`);
+  }
+
   // ===== 3.9: البحث الموحّد (البوت + من أي محادثة) =====
   logSearch(q, n, src) {
     const k = nrm(String(q || '')).replace(/\s+/g, ' ').trim().slice(0, 40);
@@ -3442,13 +3810,18 @@ export class Db {
     else if (act === 'resume') this.run(`UPDATE bot_subs SET active=1 WHERE tg_id=?`, id);
     else if (act === 'lib') {
       await this.tgApi('answerCallbackQuery', { callback_query_id: q.id });
-      const page = Math.max(0, +arg || 0), L = this.libForSub(s, page);
-      this.evAdd('bot_lib');
-      const rows = L.items.map(r => [{ text: `📥 ${String(r.title).slice(0, 40)}`, callback_data: 'u:f:' + r.id }]);
-      const nav = [];
-      if (page > 0) nav.push({ text: '➡ السابق', callback_data: 'u:lib:' + (page - 1) });
-      if (L.more) nav.push({ text: 'التالي ⬅', callback_data: 'u:lib:' + (page + 1) });
-      return this.botShow(chat, mid, L.total ? `📚 مكتبة اختصاصك — ${L.total} ملفاً مجانياً (صفحة ${page + 1})\nاضغط على ملف ليصلك هنا:` : '📚 لا توجد ملفات مجانية لاختصاصك بعد — نضيف باستمرار.', [...rows, ...(nav.length ? [nav] : []), [{ text: '⬅ اشتراكي', callback_data: 'u:back' }]]);
+      const [pg0, sid] = String(arg || '0').split('.');
+      const page = Math.max(0, +pg0 || 0), L = this.libForSub(s, page, +sid || 0);
+      this.evAdd('bot_lib', sid ? 'sec' : '');
+      const rows = L.items.map(r => [{ text: `📥 ${!sid && r.secTitle ? `[${String(r.secTitle).slice(0, 12)}] ` : ''}${String(r.title).slice(0, 40)}`, callback_data: 'u:f:' + r.id }]);
+      const nav = [], suf = sid ? '.' + sid : '';
+      if (page > 0) nav.push({ text: '➡ السابق', callback_data: 'u:lib:' + (page - 1) + suf });
+      if (L.more) nav.push({ text: 'التالي ⬅', callback_data: 'u:lib:' + (page + 1) + suf });
+      const chips = []; for (const x of L.secs) chips.push({ text: `${+sid === x.id ? '• ' : ''}📁 ${String(x.title).slice(0, 16)} (${x.n})`, callback_data: 'u:lib:0.' + x.id });
+      const chipRows = []; for (let i = 0; i < chips.length; i += 2) chipRows.push(chips.slice(i, i + 2));
+      if (sid) chipRows.push([{ text: '📚 كل الأقسام', callback_data: 'u:lib:0' }]);
+      const g = this.libGroup();
+      return this.botShow(chat, mid, L.total ? `📚 مكتبة اختصاصك — ${L.total} ملفاً مجانياً${sid ? ` • في هذا القسم ${L.shown}` : ''} (صفحة ${page + 1})\nمرتّبة حسب القسم. اضغط على ملف ليصلك هنا، أو تصفّح المكتبة كاملة: https://t.me/${g}` : `📚 لا توجد ملفات مجانية لاختصاصك بعد — نضيف باستمرار.\nالمكتبة كاملة: https://t.me/${g}`, [...chipRows, ...rows, ...(nav.length ? [nav] : []), [{ text: '⬅ اشتراكي', callback_data: 'u:back' }]]);
     } else if (act === 'f') {
       const r = this.one(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, link, bot_fid FROM learn WHERE id=? AND rights='free'`, +arg);
       await this.tgApi('answerCallbackQuery', { callback_query_id: q.id, text: r ? '📥 جارٍ الإرسال' : 'الملف غير متاح' });

@@ -2041,6 +2041,7 @@ public class MainActivity extends Activity {
     private int learnMode = 0;            // 0 دورات جديدة، 1 دليل المهارات
     private Set<String> learnOnly = null; // مهارات وظيفة محددة (من تفاصيل الوظيفة)
     private boolean learnFiles = true;
+    private String learnSec = "";   // 3.10: تصفية حسب قسم البوت الأصلي
     private boolean learnFree = true, learnLangAr = true, learnLangEn = true;
     private String learnQuery = "";
     private LinearLayout learnList;
@@ -2234,6 +2235,27 @@ public class MainActivity extends Activity {
             learnList.addView(bs);
         }
         String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+        // 3.10: شريط الأقسام (أكثر 8 أقسام في النتائج) — تصفية بضغطة
+        java.util.LinkedHashMap<String, Integer> secs = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < learnItems.length(); i++) { JSONObject it = learnItems.optJSONObject(i); String sc = it == null ? "" : it.optString("sc"); if (!sc.isEmpty()) secs.put(sc, (secs.containsKey(sc) ? secs.get(sc) : 0) + 1); }
+        if (secs.size() > 1 || !learnSec.isEmpty()) {
+            java.util.List<java.util.Map.Entry<String, Integer>> es = new java.util.ArrayList<>(secs.entrySet());
+            java.util.Collections.sort(es, (a, b2) -> b2.getValue() - a.getValue());
+            LinearLayout sr = row(this);
+            TextView all = chip(this, "📚 كل الأقسام", learnSec.isEmpty());
+            all.setOnClickListener(v -> { learnSec = ""; fillLearn(); });
+            sr.addView(all);
+            for (int i = 0; i < Math.min(8, es.size()); i++) {
+                final String name = es.get(i).getKey();
+                TextView ch = chip(this, "📁 " + name + " (" + es.get(i).getValue() + ")", name.equals(learnSec));
+                ch.setOnClickListener(v -> { learnSec = name.equals(learnSec) ? "" : name; Sync.ev(jo("k", "lsec")); fillLearn(); });
+                sr.addView(ch);
+            }
+            HorizontalScrollView hs = new HorizontalScrollView(this);
+            hs.setHorizontalScrollBarEnabled(false);
+            hs.addView(sr);
+            learnList.addView(hs, lpm(this, -1, -2, 0, 8));
+        }
         int shown = 0;
         for (int i = 0; i < learnItems.length() && shown < 150; i++) {
             JSONObject it = learnItems.optJSONObject(i);
@@ -2241,6 +2263,7 @@ public class MainActivity extends Activity {
             boolean ar = "ar".equals(it.optString("l")), fl = !it.optString("ft").isEmpty();
             if ((ar && !learnLangAr) || (!ar && !learnLangEn)) continue;
             if (fl && !learnFiles) continue;
+            if (!learnSec.isEmpty() && !learnSec.equals(it.optString("sc"))) continue;
             if (!fl && learnFree && it.optInt("f") != 1) continue;
             String dl = it.optString("d");
             if (!dl.isEmpty() && dl.compareTo(today) < 0) continue;
@@ -2265,6 +2288,7 @@ public class MainActivity extends Activity {
         c.addView(text(this, (isFile ? "📄 " : "") + it.optString("t"), 16, TEXT, true));
         if (!it.optString("w").isEmpty()) c.addView(text(this, "✨ لأنك مهتم بـ: " + it.optString("w"), 12, PRIMARY, false), lpm(this, -1, -2, 2, 0));
         LinearLayout pr = row(this);
+        if (!it.optString("sc").isEmpty()) pr.addView(pill(this, "📁 " + it.optString("sc"), OK_BG));
         if (isFile) pr.addView(pill(this, it.optString("ft").toUpperCase() + (it.optString("fs").isEmpty() ? "" : " • " + it.optString("fs")), INFO_BG));
         if (!isFile && it.optInt("f") == 1) pr.addView(pill(this, "🆓 مجاني", OK_BG));
         if (it.optInt("c") == 1) pr.addView(pill(this, "🏅 شهادة", INFO_BG));
@@ -2281,7 +2305,8 @@ public class MainActivity extends Activity {
         final String u = it.optString("a");
         final int id = it.optInt("id");
         Button b = button(this, isFile ? "📥 فتح في تيليغرام" : "فتح الدورة", true);
-        b.setOnClickListener(v -> { if (!u.isEmpty()) openUrl(u); });
+        final String sc0 = it.optString("sc");
+        b.setOnClickListener(v -> { if (!u.isEmpty()) { if (isFile) Sync.ev(jo("k", "lib", "id", id, "sec", sc0)); openUrl(u); } });
         c.addView(b, lpm(this, -1, -2, 8, 0));
         LinearLayout acts = row(this);
         if (Store.admin(this)) {

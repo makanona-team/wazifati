@@ -420,13 +420,8 @@ async def archive_pairs(client, ctx, pairs, tag):
             did = getattr(getattr(m, "document", None), "id", None)
             if did:
                 p["docid"] = str(did)
-            if c.get("rights") == "free" and not c.get("hold"):   # 3.9: الديني/المحجوب يُؤرشف فقط
-                lm = await client.send_file(un, m.media, caption=c.get("caption", ""), parse_mode="html")
-                ctx.libmap[k] = lm.id
-                p["open"], p["libmsg"] = f"https://t.me/{un}/{lm.id}", lm.id
-                await asyncio.sleep(2)
-            else:
-                ctx.libmap[k] = f"a{a_id or 0}"
+            # 3.10: النشر العام صار في مجموعة المكتبة (مهمة lib_group بالمواضيع)؛ هنا الأرشفة فقط
+            ctx.libmap[k] = f"a{a_id or 0}"
             known_keys(ctx).add(p["_key"])
             if p.get("docid"):   # 3.9: الملف نفسه بأسماء مختلفة (نفس معرّف تيليغرام) لا يُؤرشف مرتين
                 ctx.libmap["D:" + p["docid"]] = ctx.libmap[k]
@@ -784,6 +779,9 @@ async def lib_tasks(client, ctx):
             except Exception as e:  # noqa
                 ctx.log(f"الفهرس: {e}")
             done["idx"] = ids
+        # 5ب) 3.10: مجموعة المكتبة بالمواضيع
+        if arch and ctx.left() > 90:
+            await lib_group(client, ctx, arch, media_of)
         # 6) الاستعادة إلى قناة عامة جديدة (عند حظر المكتبة)
         rs = t.get("restore")
         if rs and arch and ctx.left() > 120:
@@ -814,6 +812,67 @@ async def lib_tasks(client, ctx):
             ctx.api("/tg/libdone", done)
         except Exception as e:  # noqa
             ctx.log(f"تعذّر حفظ مهام المكتبة: {e}")
+
+
+async def lib_group(client, ctx, arch, media_of):
+    """3.10: ينشر الملفات المجانية في مجموعة المكتبة، كل ملف في موضوع قسمه/اختصاصه (150 في الجولة)،
+    وينقل ما تغيّر موضوعه، ويحذف ما صار محمياً أو مخفياً."""
+    try:
+        t = ctx.api("/tg/libgroup")
+    except Exception as e:  # noqa
+        ctx.log(f"مجموعة المكتبة: {e}")
+        return
+    g = t.get("group")
+    if not g or (not t.get("post") and not t.get("drop") and not t.get("hide")):
+        return
+    try:
+        ent = await client.get_entity(g)
+    except Exception as e:  # noqa
+        ctx.log(f"⚠️ مجموعة المكتبة @{g} غير متاحة لحساب القراءة: {e}")
+        return
+    done = {"posted": [], "dropped": []}
+    try:
+        if t.get("hide"):
+            try:
+                await client(functions.channels.ToggleParticipantsHiddenRequest(channel=ent, enabled=True))
+                done["hidden"] = 1
+            except Exception as e:  # noqa
+                ctx.log(f"إخفاء الأعضاء: {e}")
+                done["hidden"] = 0
+        drop = [r for r in t.get("drop", []) if r.get("gmsg")]
+        if drop:
+            try:
+                await client.delete_messages(ent, [r["gmsg"] for r in drop])
+            except Exception:  # noqa
+                pass
+            done["dropped"] = [r["id"] for r in drop]
+        for r in t.get("post", []):
+            if ctx.left() < 75:
+                break
+            m = await media_of(arch, r["arch"])
+            if not m:
+                continue
+            gm = await client.send_file(ent, m.media, caption=r.get("caption", ""), parse_mode="html", reply_to=r["thread"], silent=True)
+            done["posted"].append({"id": r["id"], "gmsg": gm.id, "topic": r["topic"]})
+            if r.get("old"):
+                try:
+                    await client.delete_messages(ent, [r["old"]])
+                except Exception:  # noqa
+                    pass
+            if len(done["posted"]) % 25 == 0:   # حفظ تدريجي حتى لا يضيع التقدم
+                ctx.api("/tg/libgroup", done)
+                done = {"posted": [], "dropped": []}
+            await asyncio.sleep(2.5)
+    except errors.FloodWaitError as e:
+        ctx.log(f"⏸ مجموعة المكتبة: انتظار {e.seconds}ث")
+    except Exception as e:  # noqa
+        ctx.log(f"مجموعة المكتبة: {e}")
+    finally:
+        if done["posted"] or done["dropped"] or "hidden" in done:
+            try:
+                ctx.api("/tg/libgroup", done)
+            except Exception as e:  # noqa
+                ctx.log(f"تعذّر حفظ نقل المكتبة: {e}")
 
 
 # ---------- التشغيل ----------
