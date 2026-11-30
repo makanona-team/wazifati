@@ -1,6 +1,6 @@
 // خادم «وظيفتي» على Cloudflare Workers + Durable Object (قاعدة SQLite مجانية).
 // الدخول بحساب Google فقط. أدوار: admin / user.
-import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg } from './classify.js';
+import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo } from './classify.js';
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
@@ -1393,6 +1393,7 @@ export class Db {
 
   addJob(post, opts = {}) {
     let text = String(post.text || '').trim();
+    if (opts.purpose !== 'learn') text = cleanPromo(text);   // 3.9.7: بلا روابط قنوات أخرى ولا «تابعونا/شارك المنشور»
     const image = String(post.image || '').slice(0, 600);
     if (text.length < 20 && !image) return 'short';
     const capt = text.length >= 30;   // صورة مع نص حقيقي (منشورات الدورات غالباً صورة + وصف)
@@ -1572,6 +1573,14 @@ export class Db {
 
   ingest(b) {
     const out = { added: 0, dup: 0, seen: 0, notjob: 0, old: 0, expired: 0, short: 0, learn: 0 };
+    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '1') {   // 3.9.7: تنظيف ترويج القنوات من فرص آخر 30 يوماً
+      this._pfix = true;
+      for (const r of this.q(`SELECT id, text FROM jobs WHERE created > ?`, Date.now() - 30 * DAY)) {
+        const t = cleanPromo(r.text || '');
+        if (t && t !== r.text) this.run(`UPDATE jobs SET text=?, hay=NULL WHERE id=?`, t, r.id);
+      }
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','1')`);
+    }
     if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '2') {   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
       this._mfix = true;
       const now = Date.now(); let freed = 0;

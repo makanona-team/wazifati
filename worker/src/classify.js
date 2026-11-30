@@ -522,3 +522,41 @@ export function badTitle(t) {
   if (/^(سوريا|سوريه|syria|ريف|مدينه|محافظه)\s*\S{0,12}$/.test(n) && n.split(' ').length <= 2) return true;
   return false;
 }
+
+// ===== 3.9.7: حذف ترويج القنوات الأخرى من نص الإعلان (روابط t.me، المعرّفات، «تابعونا»، «شارك المنشور»…) =====
+const PROMO_LINE = /(قناه|قنوات|القناه|channel|تابعونا|تابعوا|انضموا|انضم|اشتركوا|اشترك|شاركوا|شارك المنشور|مشاركه المنشور|انشروا|ليعم النفع|للاعلانات|للاعلان|اعلانك|اعلاناتكم|اعلانات|للنشر|رابط الدعوه|جروب|غروب|مجموعتنا|صفحتنا|حسابنا|بوت|bot|نحاول دايما|مصداقيه الفرص|للتواصل فيما يخص|فيما يخص القناه|join|follow|subscribe)/i;
+const APPLY_LINE = /(تقديم|التقديم|للتقديم|قدم|سيره|السيره|cv|apply|ارسل|ارسلي|ارسال|راسل|راسلنا|للتواصل مع|التواصل عبر|واتس|whatsapp|ايميل|email|بريد)/i;
+const TG_LINK = /(?:https?:\/\/)?(?:t\.me|telegram\.me|telegram\.dog)\/[\w+/?=&.-]*|(?<![\w.])@[A-Za-z][\w]{3,}(?![\w.]*@)(?!\.\w)/gi;
+export function cleanPromo(text) {
+  const lines = String(text || '').split('\n');
+  const out = [];
+  let tail = false;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i], n = norm(ln);
+    // فاصل (===== أو ____ أو ـــــ) يليه ترويج ← يُحذف الذيل كله
+    if (/^[\s=_\-ـ*~•.]{6,}$/.test(ln)) {
+      const rest = lines.slice(i + 1).join('\n');
+      if (TG_LINK.test(rest) || PROMO_LINE.test(norm(rest))) { TG_LINK.lastIndex = 0; tail = true; break; }
+      TG_LINK.lastIndex = 0;
+      continue;
+    }
+    const hasTg = TG_LINK.test(ln); TG_LINK.lastIndex = 0;
+    if (hasTg) {
+      const stripped = ln.replace(TG_LINK, '').replace(/[\s:：\-–—|•،,👇👈⬅️➡️🔗📌]+/gu, ' ').trim();
+      // سطر رابط قناة/بوت فقط، أو سطر ترويجي فيه رابط ← يُحذف (ومعه اسم القناة/البوت المكسور في السطر التالي)؛ سطر تقديم فيه معرّف ← يبقى كما هو
+      if (!stripped || PROMO_LINE.test(n) || !APPLY_LINE.test(n)) {
+        if (/^[A-Za-z][\w]{3,}$/.test((lines[i + 1] || '').trim())) i++;
+        continue;
+      }
+      out.push(ln);
+      continue;
+    }
+    // سطر ترويجي بلا رابط لكنه يسبق رابطاً في السطر التالي (مثل «قناة فرصة على التلغرام:»)
+    const next = lines[i + 1] || '';
+    const nextTg = TG_LINK.test(next); TG_LINK.lastIndex = 0;
+    if (PROMO_LINE.test(n) && (nextTg || /[:：]\s*$/.test(ln.trim())) && !APPLY_LINE.test(n)) continue;
+    if (/(يرجي مشاركه|شاركوا المنشور|ليعم النفع|نحاول دايما التحقق)/.test(n)) continue;
+    out.push(ln);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + (tail ? '' : '');
+}
