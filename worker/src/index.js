@@ -1572,6 +1572,26 @@ export class Db {
 
   ingest(b) {
     const out = { added: 0, dup: 0, seen: 0, notjob: 0, old: 0, expired: 0, short: 0, learn: 0 };
+    if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '2') {   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
+      this._mfix = true;
+      const now = Date.now(); let freed = 0;
+      for (const r of this.q(`SELECT * FROM jobs WHERE hidden IN (5,6) AND mod>0 AND created > ?`, now - 30 * DAY)) {
+        const mo = moderate(r.text || '', r, { kw: this.modKw() });
+        const lvl = mo.level, hid = lvl === 2 ? 6 : lvl === 1 ? 5 : 0;
+        if (hid === r.hidden && (mo.why.join(' • ') || null) === r.mod_why) continue;
+        const rv = this.one(`SELECT state FROM chan_review WHERE job_id=?`, r.id);
+        if (rv && rv.state === 2) continue;   // رفضتَه أنت يدوياً
+        this.run(`UPDATE jobs SET hidden=?, mod=?, mod_why=?, unhid=CASE WHEN ?=0 THEN ? ELSE unhid END, updated=? WHERE id=?`, hid, lvl, mo.why.join(' • ').slice(0, 300) || null, hid, now, now, r.id);
+        if (hid === 0) { freed++; this.run(`DELETE FROM chan_review WHERE job_id=? AND state=0`, r.id); }
+        else this.run(`UPDATE chan_review SET contact=? WHERE job_id=? AND state=0`, '🛡 ' + mo.why.join(' • ').slice(0, 250), r.id);
+      }
+      for (const r of this.q(`SELECT id, title, text, src FROM learn WHERE hidden=5`)) {
+        const mo = moderate(String(r.text || ''), { title: r.title }, { learn: 1, kw: this.modKw(), relok: false });
+        if (!mo.level) this.run(`UPDATE learn SET hidden=0, mod_why=? WHERE id=?`, '', r.id);
+      }
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('mod_fix','2')`);
+      if (freed) this.ctx.waitUntil(this.notifyAdmins(`🛡 حدّثتُ قاموس الفلتر: أُفرج عن ${freed} إعلان كان محجوزاً خطأً وأُزيلت من مراجعتك.`));
+    }
     if (!this._tfix && (this.one(`SELECT v FROM meta WHERE k='title_fix'`) || {}).v !== '2') {   // 3.9.1: إصلاح العناوين (أرقام وظّفني، «المسمى الوظيفي»، «الشاغر الوظيفي:»)
       this._tfix = true;
       const now = Date.now();
