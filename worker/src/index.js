@@ -1002,7 +1002,7 @@ export class Db {
       const held = n(`SELECT COUNT(*) n FROM jobs WHERE hidden=5`), lh = n(`SELECT COUNT(*) n FROM learn WHERE hidden=5`);
       const kw = this.modKw();
       text = `🛡 فلتر المحتوى — آخر 7 أيام\n\n⛔ محجوب تلقائياً: ${this.evSum('mod_block', 7)}${by('mod_block') ? ' (' + by('mod_block') + ')' : ''}\n⏳ أُرسل لمراجعتك: ${this.evSum('mod_hold', 7)}${by('mod_hold') ? ' (' + by('mod_hold') + ')' : ''}\n\nبانتظار قرارك الآن:\n• فرص: ${held}\n• ملفات دينية: ${lh}\n\n🚫 كلماتك الإضافية: ${(kw.block || []).length} للحجب • ${(kw.review || []).length} للمراجعة\n🕌 مصادر دينية موثوقة: ${n(`SELECT COUNT(*) n FROM sources WHERE relok=1`)}\n\nالقواعد: الحجب للمحسوم (خمور، قمار، محتوى للبالغين، تزوير، تهريب، تسويق هرمي)، والمراجعة لما فيه احتمال، وللإعلانات الموجّهة للإناث من غير الجهات الرسمية، وللمحتوى الديني.`;
-      kb = [[{ text: `⏳ المراجعة (${n(`SELECT COUNT(*) n FROM chan_review WHERE state=0`)})`, callback_data: 'r:0' }, { text: '⛔ المحجوب', callback_data: 'mb' }],
+      kb = [[{ text: `⏳ المراجعة (${this.reviewCount(0)})`, callback_data: 'r:0' }, { text: '⛔ المحجوب', callback_data: 'mb' }],
         [{ text: '🚫 الكلمات', callback_data: 'mk' }, { text: '🕌 المصادر الدينية', callback_data: 'rl' }], [{ text: `📚 ملفات بانتظارك (${lh})`, callback_data: 'lh' }], back];
     } else if (k === 'mb') {
       if (arg === 'r') { const id = +v.split(':')[2]; const now = Date.now(); this.run(`UPDATE jobs SET hidden=0, unhid=?, updated=? WHERE id=? AND hidden=6`, now, now, id); this.run(`INSERT INTO chan_review(job_id,state,contact,at,by) VALUES(?,1,'',?,?) ON CONFLICT(job_id) DO UPDATE SET state=1, at=excluded.at, by=excluded.by`, id, now, ad.email); this.evAdd('mod_restore'); }
@@ -1070,7 +1070,7 @@ export class Db {
     } else if (k === 'r') {
       const st = [0, 2, 3].includes(+arg) ? +arg : 0;
       const items = this.chanReviewList(st);
-      const cnt = s => n(`SELECT COUNT(*) n FROM chan_review r JOIN jobs j ON j.id=r.job_id WHERE r.state=? AND j.hidden=0`, s);
+      const cnt = s => this.reviewCount(s);
       const name = { 0: '⏳ بانتظار المراجعة', 2: '🚫 المرفوضة', 3: '🗄 المؤرشفة' }[st];
       text = `${name}: ${items.length}${items.length > 8 ? ' (أعرض أحدث 8)' : ''}` + (st === 0 ? '\nما لا تراجعه خلال 5 أيام يُؤرشف تلقائياً.' : '');
       kb = [[{ text: `⏳ بانتظار (${cnt(0)})`, callback_data: 'r:0' }, { text: `🚫 مرفوضة (${cnt(2)})`, callback_data: 'r:2' }, { text: `🗄 مؤرشفة (${cnt(3)})`, callback_data: 'r:3' }], back];
@@ -1131,7 +1131,7 @@ export class Db {
       text = '❓ لوحة التحكم\n\n📊 الإحصائيات: الفرص والحسابات والتثبيتات والنسخ.\n📈 الوصول: صفحة التحميل ← التحميل ← التثبيت ← الحساب، والقناة وضغطات التقديم.\n📣 القناة: الحالة، الدفعة القادمة، النشر الآن، الإيقاف والتشغيل.\n⏳ المراجعة: الفرص التي فيها واتساب/هاتف/معرّف — موافقة أو رفض أو تراجع.\n🐞 الأخطاء • 📡 المصادر • 👤 حساب القراءة.\n🔕 التنبيهات: إيقاف/تشغيل تنبيهات البوت لك وحدك.\n\nالأوامر النصية الاحتياطية: /stats /week /month /funnel /channel /review /top /users /errors /sources /reader';
       kb = [back];
     } else {
-      const pend = n(`SELECT COUNT(*) n FROM chan_review WHERE state=0`), errs = n(`SELECT COUNT(*) n FROM client_reports WHERE resolved=0`);
+      const pend = this.reviewCount(0), errs = n(`SELECT COUNT(*) n FROM client_reports WHERE resolved=0`);
       const muted = (this.one(`SELECT mute FROM tg_links WHERE tg_id=?`, String(tgId || chat)) || {}).mute;
       const bs = this.subStats(1);
       text = `🛠 لوحة تحكم وظيفتي\n\n🎯 مشتركو البوت: ${bs.total} (جدد اليوم ${bs.fresh}) • وصلتهم فرصة هذا الأسبوع: ${bs.reached}\n📲 تثبيتات اليوم: ${n(`SELECT COUNT(*) n FROM installs WHERE first_seen>?`, Date.now() - DAY)} • 👤 حسابات اليوم: ${n(`SELECT COUNT(*) n FROM accounts WHERE created>?`, Date.now() - DAY)}\n⬇ زيارات صفحة التحميل اليوم: ${this.evSum('dl_page', 1)}\n⏳ بانتظار المراجعة: ${pend}${errs ? `\n🐞 أخطاء غير محلولة: ${errs}` : ''}`;
@@ -1890,7 +1890,7 @@ export class Db {
       newFlags: this.one(`SELECT COUNT(*) AS n FROM flags WHERE created > ?`, since).n,
       edits: this.one(`SELECT COUNT(*) AS n FROM jobs WHERE edited_at > 0 AND edit_reviewed=0`).n,
       reports: this.one(`SELECT COUNT(*) AS n FROM client_reports WHERE resolved=0`).n,
-      chanReview: (this.one(`SELECT COUNT(*) n FROM chan_review WHERE state=0`) || {}).n || 0,
+      chanReview: this.reviewCount(0),
       newReports: this.one(`SELECT COUNT(*) AS n FROM client_reports WHERE resolved=0 AND last_seen > ?`, since).n,
       newFixes: this.one(`SELECT COUNT(*) AS n FROM fixes WHERE status='pending' AND created > ?`, since).n,
       autoOff: this.q(`SELECT name FROM sources WHERE auto_off > ? AND ? > 0 ORDER BY auto_off DESC LIMIT 10`, since, since).map(r => r.name),
@@ -2027,7 +2027,7 @@ export class Db {
     const failing = this.q(`SELECT name,value FROM sources WHERE enabled=1 AND pending=0 AND kind<>'manual' AND fail_since IS NOT NULL AND fail_since>0 AND COALESCE(last_err,'') NOT LIKE '⏸%' LIMIT 5`);
     const autoOff = this.q(`SELECT name,value FROM sources WHERE auto_off=1 AND enabled=0 LIMIT 5`);
     const tg = JSON.parse((this.one(`SELECT v FROM meta WHERE k='tg_account'`) || {}).v || 'null');
-    const pend = n(`SELECT COUNT(*) n FROM chan_review WHERE state=0`);
+    const pend = this.reviewCount(0);
     const L = [`📊 ملخص وظيفتي — ${day}`, '', this.summaryText(1), '', this.reachText(1), '',
       pend ? `⏳ بانتظار مراجعتك للقناة: ${pend}` : '',
       pendingSrc ? `📨 مصادر مقترحة بانتظار موافقتك: ${pendingSrc}` : '',
@@ -2578,8 +2578,10 @@ export class Db {
   /** المراجعة كل ساعة: كشف الجديد + تنبيه، أرشفة بعد 5 أيام، تذكير قبلها بيوم */
   async reviewTick() {
     const now = Date.now();
+    // 3.9.8: أرشفة عناصر المراجعة التي لم تعد صالحة (فرصة نُشرت أو استُبعدت أو حُذفت أو أخفاها المستخدمون)
+    this.run(`UPDATE chan_review SET state=3, at=?, by='تلقائي' WHERE state=0 AND (job_id NOT IN (SELECT id FROM jobs WHERE hidden IN (0,5,6)) OR job_id IN (SELECT job_id FROM chan_posted))`, now);
     const { added } = this.chanCands();
-    const pend = () => (this.one(`SELECT COUNT(*) n FROM chan_review WHERE state=0`) || {}).n || 0;
+    const pend = () => this.reviewCount(0);
     if (added) this.ctx.waitUntil(this.notifyAdmins(`⏳ ${added} فرصة جديدة فيها واتساب/هاتف/معرّف تيليغرام بانتظار المراجعة قبل النشر في القناة (المجموع ${pend()}).`, [[{ text: '⏳ راجعها الآن', callback_data: 'r:0' }]]));
     const soon = this.q(`SELECT job_id FROM chan_review WHERE state=0 AND COALESCE(warned,0)=0 AND at < ?`, now - 4 * DAY);
     if (soon.length) {
@@ -2589,6 +2591,11 @@ export class Db {
     const arch = (this.one(`SELECT COUNT(*) n FROM chan_review WHERE state=0 AND at < ?`, now - 5 * DAY) || {}).n || 0;
     if (arch) { this.run(`UPDATE chan_review SET state=3, at=?, by='تلقائي' WHERE state=0 AND at < ?`, now, now - 5 * DAY); this.evAdd('review', 'arch', arch); }
     return { added, archived: arch };
+  }
+
+  /** 3.9.8: عدد المراجعة بنفس شروط القائمة (كان يعدّ فرصاً منشورة/مخفية/مستبعدة فيظهر رقم بلا عناصر) */
+  reviewCount(state = 0) {
+    return (this.one(`SELECT COUNT(*) n FROM chan_review r JOIN jobs j ON j.id=r.job_id WHERE r.state=? AND j.hidden IN (0,5,6) AND NOT EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=r.job_id)`, state) || {}).n || 0;
   }
 
   chanReviewList(state = 0) {
@@ -2620,7 +2627,7 @@ export class Db {
     const all = this.chanPick(0, cands.filter(r => r.kind !== 'tender'));
     const next = cfg.mode === 'all' ? all.slice(0, 15) : this.chanPick(cfg.n), tn = cands.filter(r => r.kind === 'tender').slice(0, 12);
     let fill = null; try { fill = JSON.parse((this.one(`SELECT v FROM meta WHERE k='chan_fill'`) || {}).v || 'null'); } catch (_) { /* */ }
-    const cnt = st => (this.one(`SELECT COUNT(*) n FROM chan_review r JOIN jobs j ON j.id=r.job_id WHERE r.state=? AND j.hidden IN (0,5,6)`, st) || {}).n || 0;
+    const cnt = st => this.reviewCount(st);
     return {
       cfg, err: JSON.parse((this.one(`SELECT v FROM meta WHERE k='chan_err'`) || {}).v || 'null'),
       today: (this.one(`SELECT COUNT(*) n FROM chan_posted WHERE skip=0 AND at>?`, since) || {}).n || 0,
