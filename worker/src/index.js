@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.10.3';
+const VERSION = '3.10.4';
 // 3.10.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -1727,13 +1727,13 @@ export class Db {
 
   ingest(b) {
     const out = { added: 0, dup: 0, seen: 0, notjob: 0, old: 0, expired: 0, short: 0, learn: 0 };
-    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '2') {   // 3.9.7: تنظيف ترويج القنوات من فرص آخر 30 يوماً
+    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '3') {   // 3.9.7: تنظيف ترويج القنوات من فرص آخر 30 يوماً
       this._pfix = true;
       for (const r of this.q(`SELECT id, text FROM jobs WHERE created > ?`, Date.now() - 30 * DAY)) {
         const t = cleanPromo(r.text || '');
-        if (t && t !== r.text) this.run(`UPDATE jobs SET text=?, hay=NULL WHERE id=?`, t, r.id);
+        if (t && t !== r.text) this.run(`UPDATE jobs SET text=?, hay=NULL, updated=? WHERE id=?`, t, Date.now(), r.id);   // updated ← يُعدَّل منشور القناة أيضاً
       }
-      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','2')`);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','3')`);
     }
     if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '2') {   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
       this._mfix = true;
@@ -2560,7 +2560,7 @@ export class Db {
   /** تحديث المنشور بدل تكراره: إن تغيّرت الفرصة (موعد/رابط/دمج مصدر جديد) بعد نشرها */
   async chanEdits(cfg, origin) {
     const rows = this.q(`SELECT j.*, p.msg_id, p.at pat FROM chan_posted p JOIN jobs j ON j.id=p.job_id
-      WHERE p.skip=0 AND p.msg_id>0 AND COALESCE(j.kind,'job')='job' AND j.updated > MAX(p.at, COALESCE(p.ed,0)) + 60000 AND p.at > ? LIMIT 5`, Date.now() - 7 * DAY);
+      WHERE p.skip=0 AND p.msg_id>0 AND COALESCE(j.kind,'job')='job' AND j.updated > MAX(p.at, COALESCE(p.ed,0)) + 60000 AND p.at > ? LIMIT 20`, Date.now() - 7 * DAY);
     let n = 0;
     for (const r of rows) {
       r.keepContact = this.keepC(r);
@@ -2734,6 +2734,7 @@ export class Db {
     try { await this.ensureHook(origin); } catch (_) { /* */ }
     try { out.apk = await this.apkPin(cfg, origin); } catch (e) { out.apk = String(e).slice(0, 100); }
     try { await this.subsDaily(cfg); } catch (_) { /* */ }
+    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '3') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
     out.review = await this.reviewTick();
     try { this.secBackfill(); } catch (_) { /* */ }
     try { await this.srcWeekly(); } catch (_) { /* */ }

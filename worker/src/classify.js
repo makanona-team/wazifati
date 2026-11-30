@@ -562,7 +562,35 @@ export function cleanPromo(text) {
     if (/(يرجي مشاركه|شاركوا المنشور|ليعم النفع|نحاول دايما التحقق|نشر فرص عمل|ننشر فرص|لنشر اعلاناتكم|لنشر اعلانك)/.test(n)) continue;
     out.push(ln);
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim() + (tail ? '' : '');
+  return dropSocialTail(out).join('\n').replace(/\n{3,}/g, '\n\n').trim() + (tail ? '' : '');
+}
+
+// 3.10.4: عناوين شبكات التواصل التي بقيت فارغة بعد حذف روابطها («📲 تلغرام:» «💬 واتساب:»)، وسطر توقيع القناة قبلها
+const SOCIAL_LABEL = /^[^\p{L}\p{N}]*(تلغرام|تليغرام|تيليغرام|تيليجرام|تلجرام|telegram|واتساب|واتس اب|واتس|وتساب|whatsapp|فيسبوك|فيس بوك|فيس|facebook|انستغرام|انستقرام|انستا|instagram|تويتر|twitter|يوتيوب|youtube|تيك توك|tiktok|لينكد ان|لينكدان|linkedin|موقعنا|قناتنا|قناه التلغرام|مجموعتنا|صفحتنا|تابعونا|تابعونا على|للانضمام|رابط القناه|رابط المجموعه|رابط الواتساب)[^\p{L}\p{N}]*$/iu;
+function dropSocialTail(lines) {
+  const out = [];
+  let removed = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (ln.trim() && SOCIAL_LABEL.test(norm(ln).trim())) {
+      const nx = (lines.slice(i + 1).find(x => x.trim()) || '');
+      if (/\d{6,}|\+\d|https?:|wa\.me/.test(nx.replace(/\s+/g, ''))) { out.push(ln); continue; }   // «واتساب:» ثم رقم في السطر التالي ← وسيلة تواصل حقيقية
+      removed++; continue;
+    }
+    out.push(ln);
+  }
+  if (!removed) return lines;
+  // سطر التوقيع: آخر سطر غير فارغ قبل ذيل العناوين المحذوفة، قصير، بلا أرقام ولا روابط، وليس سطر تقديم
+  let j = out.length - 1;
+  while (j >= 0 && !out[j].trim()) j--;
+  if (j > 0) {
+    const ln = out[j].trim(), n = norm(ln);
+    const lastOrig = lines.map(x => x.trim()).filter(Boolean);
+    const endsWithLabels = lastOrig.length && SOCIAL_LABEL.test(norm(lastOrig[lastOrig.length - 1]));
+    if (endsWithLabels && ln.length <= 70 && !/\d{4,}|https?:|www\.|@|[:：]\s*$/.test(ln) && !APPLY_LINE.test(n) &&
+      /^[^\p{L}\p{N}]+/u.test(ln)) out.splice(j, 1);   // يبدأ برمز تعبيري (🚀 تكاتف للوظائف…) كعادة التواقيع
+  }
+  return out;
 }
 
 // ===== 3.9.9: كشف التكرار بين اللغتين (رابط التقديم، الرقم المرجعي، الجهة+الموعد+المحافظة) =====
