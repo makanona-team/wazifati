@@ -25,6 +25,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: اختبارات الإعلانات الحقيقية (لا يرجع خطأ قديم)
+        run: node worker/test/run.mjs
+
       - name: النشر (deploy)
         id: dep
         env:

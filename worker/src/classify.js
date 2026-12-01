@@ -166,7 +166,7 @@ function plausible(d, now) {
 
 // ===== الروابط =====
 const SOCIAL = /(t\.me|telegram\.(me|org)|facebook\.com|fb\.com|fb\.me|instagram\.com|whatsapp\.com|wa\.me|chat\.whatsapp|twitter\.com|x\.com|tiktok\.com|youtube\.com|youtu\.be|linkedin\.com\/(?!jobs))/i;
-const APPLYISH = /(forms\.gle|docs\.google\.com\/forms|kobo|ee\.kobotoolbox|jotform|typeform|forms\.office|forms\.microsoft|apply|career|recruit|jobs?\b|vacanc|hr\.|bamboohr|workable|lever\.co|greenhouse|smartrecruiters|zoho|oracle|successfactors|taleo|inspira|reliefweb|untalent|impactpool|devex|bayt\.com|linkedin\.com\/jobs|wuzzuf)/i;
+const APPLYISH = /(airtable\.com|tally\.so|surveymonkey|cognitoforms|formstack|forms\.zohopublic|survey123|arcgis\.com\/share|hirebee|recruitee|breezy\.hr|teamtailor|forms\.gle|docs\.google\.com\/forms|kobo|ee\.kobotoolbox|jotform|typeform|forms\.office|forms\.microsoft|apply|career|recruit|jobs?\b|vacanc|hr\.|bamboohr|workable|lever\.co|greenhouse|smartrecruiters|zoho|oracle|successfactors|taleo|inspira|reliefweb|untalent|impactpool|devex|bayt\.com|linkedin\.com\/jobs|wuzzuf)/i;
 
 export function findApply(text, links = []) {
   const all = [...links, ...(String(text).match(/https?:\/\/[^\s<>"'()\]]+/g) || [])]
@@ -196,7 +196,7 @@ function cleanLine(s) {
 }
 
 // 3.9.1: عنوان «المسمى الوظيفي» في سطر والقيمة في السطر التالي (مثل منشورات وظّفني)
-const TITLE_LABEL_ALONE = /^(?:المسمي الوظيفي|المسمي|الشاغر الوظيفي|الشاغر|الوظيفه الشاغره|اسم الوظيفه|عنوان الوظيفه|المنصب|المركز الوظيفي|job title|position title|position|vacancy|title)\s*[:：\-–—]?$/i;
+const TITLE_LABEL_ALONE = /^(?:الوظيفه المطلوبه|اسم الشاغر|عنوان الشاغر|المسمي الوظيفي المطلوب|الوظيفه المعلن عنها|job position|post title|position name|role title|role|job|المسمي الوظيفي|المسمي|الشاغر الوظيفي|الشاغر|الوظيفه الشاغره|اسم الوظيفه|عنوان الوظيفه|المنصب|المركز الوظيفي|job title|position title|position|vacancy|title)\s*[:：\-–—]?$/i;
 
 // 4.0.18: عنوان ثنائي اللغة «المسمى الوظيفي | Position:» ← كل جزء عنوان حقل
 function labelAlone(line) {
@@ -541,10 +541,27 @@ const APPLY_LINE = /(تقديم|التقديم|للتقديم|قدم|سيره|ا
 // 3.9.10: روابط الترويج: تيليغرام، مجموعات وقنوات واتساب، صفحات التواصل (فيسبوك، إنستغرام، تويتر/X، تيك توك، يوتيوب)
 // (رابط wa.me/رقم يبقى لأنه وسيلة تقديم)
 const TG_LINK = /(?:https?:\/\/)?(?:www\.|m\.)?(?:t\.me|telegram\.me|telegram\.dog|chat\.whatsapp\.com|whatsapp\.com\/channel|facebook\.com|fb\.com|fb\.me|fb\.watch|instagram\.com|instagr\.am|twitter\.com|x\.com|tiktok\.com|youtube\.com|youtu\.be|threads\.net|snapchat\.com)(?:\/[^\s]*)?|(?<![\w.\/])@[A-Za-z][\w]{3,}(?![\w.]*@)(?!\.\w)/gi;
+// 4.0.22: قاموس عبارات الترويج (مطبَّع: ة←ه، أ/إ/آ←ا، ى←ي، ئ←ي)
+const PROMO_PHRASES = [
+  'كن اول من يعرف', 'كوني اول من يعرف', 'كونوا اول من يعرف', 'ليصلك كل جديد', 'ليصلكم كل جديد', 'لتصلك الفرص', 'لتصلكم الفرص', 'لمتابعه كل جديد', 'لمتابعه جديد الوظايف',
+  'لمزيد من الفرص', 'للمزيد من الفرص', 'لمزيد من الوظايف', 'للمزيد من الوظايف', 'لمزيد من الاعلانات', 'للمزيد من الاعلانات', 'المزيد من فرص العمل', 'فرص يوميه علي', 'وظايف يوميه علي',
+  'اشترك بالقناه', 'اشتركوا بالقناه', 'اشترك في قناتنا', 'اشتركي في', 'ادخل القناه', 'ادخلوا القناه', 'انضم الينا', 'انضموا الينا', 'انضمي الينا', 'انضم لمجموعتنا', 'انضم لقناتنا',
+  'رابط الانضمام', 'للانضمام الي', 'للانضمام اضغط', 'اضغط هنا للانضمام', 'اضغط للانضمام', 'لا تنسي متابعتنا', 'لا تنسوا متابعتنا', 'لا تنسي الاشتراك', 'لا تنسوا الاشتراك', 'فعل الجرس', 'فعلوا الجرس',
+  'شارك المنشور', 'شاركي المنشور', 'انشر تؤجر', 'انشروا تؤجروا', 'الدال علي الخير كفاعله', 'ساهم بنشر', 'ساهموا بنشر', 'شارك الاعلان', 'شاركوا الاعلان', 'لعل احدا يستفيد', 'ربما تكون سببا',
+  'قناتنا علي', 'قناتنا في', 'صفحتنا علي', 'مجموعتنا علي', 'حسابنا علي', 'تابعونا عبر', 'تابعونا علي', 'تابعنا علي', 'تابعنا عبر', 'تابع صفحتنا', 'تابع قناتنا', 'تابعوا قناتنا', 'تابعي قناتنا',
+  'منصه الوظايف', 'بوابه الوظايف', 'شبكه الوظايف', 'دليل الوظايف', 'عالم الوظايف', 'سوق الوظايف', 'وظايف سوريا علي', 'فرص عمل سوريا علي', 'قناه الوظايف', 'مجموعه الوظايف', 'قروب الوظايف', 'كروب الوظايف',
+  'لنشر اعلانك', 'لنشر اعلاناتكم', 'لنشر اعلانكم', 'للاعلان لدينا', 'للاعلان عندنا', 'للاعلان معنا', 'لاعلاناتكم', 'لنشر فرص العمل', 'لنشر وظيفتك', 'ننشر اعلانك', 'ننشر اعلاناتكم', 'اعلن معنا', 'اعلن لدينا',
+  'مع تمنياتنا للجميع', 'مع تمنياتنا لكم', 'بالتوفيق للجميع', 'دعواتكم', 'لا تنسونا من صالح دعايكم', 'نتمني لكم التوفيق',
+  'join us', 'join our', 'follow us', 'follow our', 'subscribe to', 'stay tuned', 'stay updated', 'share this post', 'turn on notifications', 'for more jobs', 'more jobs on', 'daily jobs on', 'join the channel', 'join channel',
+].map(x => normP(x));
+function normP(x) { return String(x).toLowerCase().replace(/[ًٌٍَُِّْـ]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ئ/g, 'ي').replace(/ؤ/g, 'و'); }
+export function promoPhrase(line) { const n = normP(line); return PROMO_PHRASES.find(p => n.includes(p)) || ''; }
+
 const FOLLOW_LINE = /(^|[^\p{L}])[وف]?(تابع|تابعي|تابعنا|تابعونا|تابعوا|follow)(\s|$)[^\n]{0,60}(تلغرام|تليغرام|تيليغرام|تيليجرام|تلجرام|telegram|واتساب|واتس|وتساب|whatsapp|فيسبوك|فيس|facebook|انستغرام|انستا|instagram|تويتر|يوتيوب|تيك توك|لينكد|linkedin|قناه|منصه|صفحه|مجموعه|حساب)/iu;
 const SITE_LINE = /(منصه|صفحه|قناه|مجموعه|شبكه|موقع)\s+[^\n]{1,30}\s+(للوظايف|للتوظيف|لفرص العمل|للفرص)[^\n]{0,40}(تلغرام|تليغرام|تيليجرام|telegram|واتساب|واتس|whatsapp|فيسبوك|facebook|👇|$)/iu;
-export function cleanPromo(text) {
-  const lines = String(text || '').split('\n');
+export function cleanPromo(text, opts = {}) {
+  const drop = opts.drop || null;   // 4.0.22: تواقيع تعلّمها الخادم بالتكرار (أسطر مطبَّعة)
+  const lines = String(text || '').split('\n').filter(l => !(drop && drop.size && l.trim() && drop.has(sigNorm(l))));
   const out = [];
   let tail = false;
   for (let i = 0; i < lines.length; i++) {
@@ -578,6 +595,8 @@ export function cleanPromo(text) {
     if (!/\d{6,}|https?:|wa\.me|@\S+\.\w/.test(ln.replace(/\s+/g, '')) && !APPLY_LINE.test(n.replace(/واتس(اب)?|whatsapp/gi, '')) && (FOLLOW_LINE.test(n) || SITE_LINE.test(n))) continue;
     // سطر دعوة ينتهي بـ👇 وكان بعده رابط قناة حُذف أو لا شيء بعده
     if (/[👇👈⬇️]\s*$/u.test(ln.trim()) && !APPLY_LINE.test(n) && (nextTg || !lines.slice(i + 1).some(x => x.trim()))) continue;
+    // 4.0.22: قاموس عبارات الترويج (إلا إن كان السطر وسيلة تقديم حقيقية)
+    if (promoPhrase(ln) && !APPLY_LINE.test(n) && !/\d{6,}|@\S+\.\w|wa\.me/.test(ln.replace(/\s+/g, ''))) continue;
     // سطر هاشتاغات فقط
     if (/^\s*(#[^\s#]+\s*){2,}$/u.test(ln)) continue;
     out.push(ln);
@@ -611,6 +630,28 @@ function dropSocialTail(lines) {
       /^[^\p{L}\p{N}]+/u.test(ln)) out.splice(j, 1);   // يبدأ برمز تعبيري (🚀 تكاتف للوظائف…) كعادة التواقيع
   }
   return out;
+}
+
+// ===== 4.0.22: تعلّم التواقيع بالتكرار =====
+/** سطر مطبَّع للمقارنة: بلا رموز وأرقام ومسافات زائدة */
+export function sigNorm(l) { return normP(String(l || '')).replace(/https?:\/\/\S+/g, ' ').replace(/[^\p{L}\s]/gu, ' ').replace(/\s+/g, ' ').trim(); }
+const SIG_VETO = /(تقديم|التقديم|للتقديم|قدم|سيره|cv|apply|ارسال|ارسل|راتب|الراتب|دوام|الدوام|خبره|الخبره|شروط|الشروط|مؤهل|المؤهل|العمر|الجنس|موعد|deadline|salary|experience|requirement|qualification|مطلوب|المهام|مسؤوليات)/i;
+/** أسطر الذيل المرشّحة لأن تكون توقيع قناة (آخر 5 أسطر غير فارغة) */
+export function sigCands(text) {
+  const L = String(text || '').split('\n').map(x => x.trim()).filter(Boolean);
+  const out = [];
+  for (const l of L.slice(-5)) {
+    if (/\d{5,}|@\S+\.\w|wa\.me/.test(l.replace(/\s+/g, ''))) continue;   // رقم/إيميل = وسيلة تواصل
+    const s = sigNorm(l);
+    if (s.length < 12 || s.length > 150 || SIG_VETO.test(s) || s.split(' ').length < 3) continue;
+    out.push(s);
+  }
+  return out;
+}
+
+/** عدد العلامات القوية لإعلان حقيقي */
+export function strongSignals(c) {
+  return (c.deadline ? 1 : 0) + (c.apply ? 1 : 0) + (c.org ? 1 : 0) + (c.govs && !c.govs.includes('unknown') ? 1 : 0) + (c.specs && c.specs[0] !== 'other' ? 1 : 0);
 }
 
 // ===== 3.9.9: كشف التكرار بين اللغتين (رابط التقديم، الرقم المرجعي، الجهة+الموعد+المحافظة) =====
