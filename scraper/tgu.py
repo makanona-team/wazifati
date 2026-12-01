@@ -97,11 +97,36 @@ class Ctx:
 
 
 # ---------- مجموعات وقنوات ----------
+RES_CAP = 8        # 4.0.16: أقصى بحث بالاسم لقنوات جديدة لكل حساب في الجولة (الباقي في الجولات التالية)
+RES_GAP = 6        # ثوانٍ بين كل بحث بالاسم والذي يليه
+
+
+class Deferred(Exception):
+    """مصدر جديد على هذا الحساب تأجّل لجولة قادمة حتى لا يتجاوز سقف البحث بالاسم."""
+
+
+async def _resolve_gate(ctx, cap):
+    if cap and ctx.res_n >= RES_CAP:
+        ctx.deferred_n = getattr(ctx, "deferred_n", 0) + 1
+        raise Deferred("⏳ مؤجّل للجولة القادمة (سقف البحث)")
+    if ctx.res_n:
+        await asyncio.sleep(RES_GAP)
+
+
+def src_key(s):
+    k, v = s["kind"], s["value"]
+    if k == "tgp":
+        return "tgp:" + v.rsplit("+", 1)[-1].rsplit("/", 1)[-1]
+    if k == "tgc":
+        return "tgc:" + str(v)
+    return _ekey(v)
+
+
 def _ekey(v):
     return str(v).strip().lower().lstrip("@").replace("https://", "").replace("t.me/", "")
 
 
-async def cached_entity(client, ctx, value, key=None, resolve=None):
+async def cached_entity(client, ctx, value, key=None, resolve=None, cap=False):
     """يقرأ الكيان من ذاكرة الحساب (بلا ResolveUsername)، وإن لم يوجد يبحث مرة ويحفظه."""
     key = key or _ekey(value)
     ents = getattr(ctx, "ents", None)
@@ -121,6 +146,8 @@ async def cached_entity(client, ctx, value, key=None, resolve=None):
         except Exception:  # noqa — المفتاح قديم أو الحساب خرج من القناة ← نبحث من جديد
             ents.pop(key, None)
             ctx.ents_drop.append(key)
+    if not resolve:
+        await _resolve_gate(ctx, cap)
     e = await (resolve() if resolve else client.get_entity(value))
     ctx.res_n += 1
     ent_save(ctx, key, e)
@@ -198,6 +225,7 @@ async def entity_for(client, ctx, s):
                 raise
             except Exception:  # noqa
                 pass
+        await _resolve_gate(ctx, True)
         inv = await client(functions.messages.CheckChatInviteRequest(h))
         ctx.res_n += 1
         if isinstance(inv, types.ChatInviteAlready):
@@ -212,7 +240,7 @@ async def entity_for(client, ctx, s):
             return r.chats[0]
         except errors.InviteRequestSentError:
             raise RuntimeError("⏸ أُرسل طلب انضمام، بانتظار موافقة مشرف المجموعة")
-    return await cached_entity(client, ctx, value)
+    return await cached_entity(client, ctx, value, cap=True)
 
 
 async def warm(client, ctx, un):
@@ -296,7 +324,7 @@ class BotQuiet(Exception):
 
 async def crawl_bot(client, ctx, s, name):
     bot = s["value"]
-    ent = await cached_entity(client, ctx, bot)
+    ent = await cached_entity(client, ctx, bot, cap=True)
     if not (isinstance(ent, types.User) and getattr(ent, "bot", False)):
         raise RuntimeError("⛔ هذا المعرّف ليس بوتاً؛ الفهرسة للبوتات فقط")
     st = {}
@@ -645,7 +673,10 @@ async def learn_files(client, ctx, chans):
         if cs.get("nofwd"):
             continue
         try:
-            ent = await entity_for(client, ctx, s)
+            try:
+                ent = await entity_for(client, ctx, s)
+            except Deferred:
+                continue
             if isinstance(ent, types.User):
                 continue
             pairs, seen = [], known_keys(ctx)
@@ -968,7 +999,7 @@ async def media_tasks(client, ctx):
                 fail.append(it["id"])
                 continue
             try:
-                ms = await client.get_messages(await cached_entity(client, ctx, m.group(1)), ids=int(m.group(2)))
+                ms = await client.get_messages(await cached_entity(client, ctx, m.group(1), cap=True), ids=int(m.group(2)))
                 if ms and getattr(ms, "media", None):
                     sm = await client.send_file(bot, ms.media, caption=f"jm:{it['id']}", force_document=False)
                     sent.append(sm.id)
@@ -978,6 +1009,8 @@ async def media_tasks(client, ctx):
             except errors.FloodWaitError as e:
                 ctx.log(f"⏸ مرفقات: انتظار {e.seconds}ث")
                 break
+            except Deferred:
+                continue
             except Exception as e:  # noqa
                 fail.append(it["id"])
                 ctx.log(f"   مرفق {it['id']}: {type(e).__name__}: {str(e)[:80]}")
@@ -1232,7 +1265,9 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
             if s["kind"] in ("tgc", "tgp"):   # العضوية لحساب واحد: يبقى عند الرئيسي
                 work[id(pc)].append(s)
             else:
-                work[id(owner(s["id"], accts if s["kind"] != "tgbot" else arch_ok)[0])].append(s)
+                pool_ = accts if s["kind"] != "tgbot" else arch_ok
+                kn = [a for a in pool_ if src_key(s) in (a[0].ents or {})]   # 4.0.16: من يعرفها أولاً (بلا بحث)
+                work[id(owner(s["id"], kn or pool_)[0])].append(s)
         for c, _ in accts:
             c.learn = []
         focus = bool((getattr(pc, "libcfg", None) or {}).get("focus"))
@@ -1274,8 +1309,8 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
                     api("/tg/entcache", {"k": c.k, "items": c.ents_new, "drop": c.ents_drop})
             except Exception:  # noqa
                 pass
-            if c.res_n or c.hit_n or c.floods:
-                log(f"🧠 {c.label}: من الذاكرة {c.hit_n} • بحث بالاسم {c.res_n} • إنذارات {c.floods}")
+            if c.res_n or c.hit_n or c.floods or getattr(c, "deferred_n", 0):
+                log(f"🧠 {c.label}: من الذاكرة {c.hit_n} • بحث بالاسم {c.res_n} • مؤجّل {getattr(c, 'deferred_n', 0)} • إنذارات {c.floods}")
             try:
                 api("/tg/rdr/report", {"k": c.k, "uid": c.uid, "name": (c.me.first_name or "")[:40], "uname": c.me.username or "",
                                        "read": c.n_read, "arch": c.n_arch, "srch": c.n_srch, "flood_until": c.flood_until,
@@ -1296,7 +1331,8 @@ async def acct_loop(ctx, client, sources, primary):
         ctx.lib_deadline = None
         await media_tasks(client, ctx)
     # المجموعات والقنوات أولاً (سريعة)، ثم الملفات والبحث، ثم فهرسة البوتات الطويلة
-    for s in sorted(sources, key=lambda x: x["kind"] == "tgbot"):
+    known = getattr(ctx, "ents", None) or {}
+    for s in sorted(sources, key=lambda x: (x["kind"] == "tgbot", src_key(x) not in known)):
         if s["kind"] == "tgbot" and not did_extra:
             did_extra = True
             await lib_extra(client, ctx)
@@ -1318,6 +1354,8 @@ async def acct_loop(ctx, client, sources, primary):
                 added += res.get("added", 0)
                 ctx.api("/report", {"id": sid, "ok": True, "count": len(posts), "name": title or name})
                 ctx.log(f"👤 {title or name}: {len(posts)} منشور → {res}")
+        except Deferred:
+            continue
         except errors.FloodWaitError as e:
             ctx.api("/report", {"id": sid, "ok": False, "err": f"⏸ تيليغرام طلب الانتظار {e.seconds} ثانية"})
             ctx.log(f"⏸ FloodWait {e.seconds}s — إيقاف هذا الحساب لهذا التشغيل")
