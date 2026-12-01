@@ -421,6 +421,8 @@ def main():
             elif kind == "rss":
                 posts = rss(value)
             elif kind == "site" and "job.sy" in value:
+                if fast:   # الجولة الساعية فقط (تجنّب قراءة نفس الأرقام في جولتين متزامنتين)
+                    continue
                 posts, jstate = jobsy(s)
                 api("/report", {"id": sid, "ok": True, "count": 0, "state": jstate})
                 log(f"🌐 job.sy: {len(posts)} إعلان • {jstate}")
