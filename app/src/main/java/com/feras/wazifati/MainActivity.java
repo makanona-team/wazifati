@@ -131,6 +131,24 @@ public class MainActivity extends Activity {
         refresh(false);
         if (getIntent().getBooleanExtra("update", false)) checkUpdate(true);
         handleLink(getIntent());
+        if (setup && !guest() && Store.intv(this, "gender_v") == 0) ui.postDelayed(this::askGenderOnce, 1500);
+    }
+
+    /** 3.10.1: سؤال الجنس مرة واحدة (لاستبعاد الإعلانات الموجّهة للجنس الآخر من الإشعارات فقط) */
+    private void askGenderOnce() {
+        if (isFinishing() || Store.intv(this, "gender_v") != 0) return;
+        new AlertDialog.Builder(this).setTitle("👤 سؤال سريع")
+                .setMessage("لنرسل لك إشعارات تناسبك فقط: بعض الإعلانات موجّهة للإناث أو للذكور فقط.\nتبقى كل الإعلانات ظاهرة في القائمة، والاستبعاد في الإشعارات فقط. يمكنك تغييره من صفحة الفلتر.")
+                .setPositiveButton("ذكر", (d, w) -> setGender(1))
+                .setNegativeButton("أنثى", (d, w) -> setGender(2))
+                .setNeutralButton("لا أحدد", (d, w) -> setGender(3))
+                .setCancelable(false).show();
+    }
+
+    private void setGender(int g) {
+        Store.putInt(this, "gender_v", g);
+        Sync.ev(jo("k", "gender", "v", g));
+        Sync.pushPrefs(this);
     }
 
     // ===== التحديث الإجباري =====
@@ -2947,6 +2965,9 @@ public class MainActivity extends Activity {
         sw.addView(switchRow("❔ أظهر الإعلانات غير المصنفة ضمن فلتري (حتى لا تفوتك فرصة)", "unk"));
         sw.addView(switchRow("⏳ إخفاء الإعلانات المنتهية", "hide_expired"));
         sw.addView(switchRow("⚠️ إخفاء الإعلانات المشكوك أنها ليست وظائف", "hide_doubt"));
+        sw.addView(switchRow("🎓 أشعرني أيضاً بالتدريبات والورش والفعاليات", "notify_training"));
+        sw.addView(text(this, "👤 الجنس (لتصلك الإشعارات المناسبة فقط):", 13, TEXT, false));
+        sw.addView(choiceRow("gender_v", new int[]{1, 2, 3}, new String[]{"ذكر", "أنثى", "لا أحدد"}));
         l.addView(sw, lpm(this, -1, -2, 0, 12));
 
         l.addView(section("🔎 فلتر الوظائف"));

@@ -359,12 +359,36 @@ public final class Sync {
         List<Store.Job> jobs = Store.get(c).byIds(queue);
         Store.Filter f = Store.Filter.of(c);
         Match.Profile prof = Store.bool(c, "cv_notify") ? Match.profile(c) : null;
-        int thr = Store.intv(c, "cv_threshold");
+        int thr = Math.max(60, Store.intv(c, "cv_threshold"));   // 3.10.1: السيرة وحدها لا تكفي تحت 60%
+        int gender = Store.intv(c, "gender_v");   // 1 ذكر • 2 أنثى • 3/0 غير محدد
+        boolean train = Store.bool(c, "notify_training");
+        Set<String> hidden = Store.set(c, "hidden");
         ArrayList<Store.Job> ok = new ArrayList<>();
+        java.util.HashMap<Long, String> why = new java.util.HashMap<>();
+        int[] skip = new int[5];   // بلا مسمى • تدريب • جنس • محافظة • لا تطابق
         List<Search.Query> sq = savedQueries(c);
-        for (Store.Job j : jobs) if (!Store.expired(j) && !(j.doubt == 1 && Store.bool(c, "hide_doubt")) && (f.match(j) || (prof != null && Match.score(c, j, prof).pct >= thr) || savedHit(j, sq))) ok.add(j);
+        for (Store.Job j : jobs) {
+            if (Store.expired(j) || (j.doubt == 1 && Store.bool(c, "hide_doubt")) || hidden.contains(String.valueOf(j.id))) continue;
+            if (j.untitled == 1) { skip[0]++; continue; }                       // لا إشعار لإعلان بلا مسمى
+            if (j.training() && !train) { skip[1]++; continue; }                 // التدريبات بمفتاح مستقل
+            if ((gender == 1 && j.hasFlag("f")) || (gender == 2 && j.hasFlag("m"))) { skip[2]++; continue; }
+            if (!f.matchGov(j)) { skip[3]++; continue; }                         // المحافظة شرط أساسي
+            String r = null;
+            if (f.match(j)) r = f.hasSpecs() ? "🎯" : "📍";
+            else if (prof != null) { int pct = Match.score(c, j, prof).pct; if (pct >= thr) r = "📄" + pct + "%"; }
+            if (r == null && savedHit(j, sq)) r = "🔎";
+            if (r == null) { skip[4]++; continue; }
+            why.put(j.id, r); ok.add(j);
+        }
         sp.edit().putString("queue", "").apply();
-        if (!ok.isEmpty()) notifyJobs(c, ok, daily);
+        try {   // إحصاءات الإشعارات (للأدمن)
+            int sent = ok.size(), cv = 0, spec = 0, saved = 0;
+            for (String r : why.values()) { if (r.startsWith("📄")) cv++; else if (r.equals("🔎")) saved++; else spec++; }
+            if (sent + skip[0] + skip[1] + skip[2] + skip[3] > 0)
+                ev(new org.json.JSONObject().put("k", "notif").put("sent", sent).put("spec", spec).put("cv", cv).put("saved", saved)
+                        .put("s_untitled", skip[0]).put("s_train", skip[1]).put("s_gender", skip[2]).put("s_gov", skip[3]));
+        } catch (Exception ignored) { }
+        if (!ok.isEmpty()) notifyJobs(c, ok, daily, why);
     }
 
     static List<Search.Query> savedQueries(Context c) {
@@ -381,7 +405,9 @@ public final class Sync {
         return false;
     }
 
-    static void notifyJobs(Context c, List<Store.Job> jobs, boolean digest) {
+    static void notifyJobs(Context c, List<Store.Job> jobs, boolean digest) { notifyJobs(c, jobs, digest, null); }
+
+    static void notifyJobs(Context c, List<Store.Job> jobs, boolean digest, java.util.Map<Long, String> why) {
         if (!canPost(c)) return;
         channels(c);
         int n = jobs.size();
@@ -392,14 +418,22 @@ public final class Sync {
         for (int i = 0; i < Math.min(6, n); i++) {
             Store.Job j = jobs.get(i);
             String g = Labels.names(Labels.GOVS, j.govs);
-            String line = j.title + (g.isEmpty() ? "" : " – " + g);
+            String w = why == null ? null : why.get(j.id);
+            String line = (w == null ? "" : w + " ") + j.title + (g.isEmpty() ? "" : " – " + g);
             style.addLine(line);
             if (i == 0) first.append(line);
         }
         if (n > 6) style.setSummaryText("و" + (n - 6) + " غيرها");
         String title = digest ? "📋 ملخص اليوم: " + n + (n == 1 ? " فرصة تناسبك" : " فرص تناسبك") : (n == 1 ? "فرصة جديدة تناسبك" : n + " فرص جديدة تناسبك");
         style.setBigContentTitle(title);
+        // 3.10.1: زر «لا تناسبني» يخفي فرص هذا الإشعار ويرسل السبب للإحصاءات
+        StringBuilder ids = new StringBuilder(), rs = new StringBuilder();
+        for (Store.Job j : jobs) { if (ids.length() > 0) { ids.append(','); rs.append(','); } ids.append(j.id); rs.append(why == null || why.get(j.id) == null ? "" : why.get(j.id).replaceAll("[0-9%]", "")); }
+        Intent nope = new Intent(c, NotifReceiver.class).setAction(NotifReceiver.NOPE).putExtra("ids", ids.toString()).putExtra("why", rs.toString());
+        PendingIntent npi = PendingIntent.getBroadcast(c, 77, nope, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Action act = new Notification.Action.Builder(null, n == 1 ? "👎 لا تناسبني" : "👎 لا تناسبني (" + n + ")", npi).build();
         Notification note = new Notification.Builder(c, CH_JOBS)
+                .addAction(act)
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle(title)
                 .setContentText(first.toString())

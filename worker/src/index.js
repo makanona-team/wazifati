@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.10.7';
+const VERSION = '3.10.8';
 // 3.10.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -598,7 +598,11 @@ export class Db {
         if (b.k === 'q') this.logSearch(b.q, +b.n || 0, 'app');
         if (b.k === 'apply' && +b.id) { const M = { '🔗 رابط التقديم': 'link', '📧 إيميل': 'mail', '💬 واتساب': 'wa', '📞 اتصال': 'call', '📋 نموذج': 'form' }; this.evAdd('apply_click', M[b.m] || 'link'); this.jobEv(+b.id, 'apply'); }
         if (b.k === 'applied') this.evAdd('applied');
-        if (b.k === 'lib') { this.evAdd('lib_click', String(b.sec || '').slice(0, 30)); if (+b.id) this.run(`UPDATE learn SET reports=reports WHERE id=?`, +b.id); }
+        if (b.k === 'lib') this.evAdd('lib_click', String(b.sec || '').slice(0, 30));
+        // 3.10.8: إحصاءات إشعارات التطبيق (أعداد فقط)
+        if (b.k === 'notif') for (const x of ['sent', 'spec', 'cv', 'saved', 's_untitled', 's_train', 's_gender', 's_gov']) { const n = Math.min(500, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', x, n); }
+        if (b.k === 'notif_nope') { this.evAdd('nt', 'nope_clicks'); for (const x of ['n', 'spec', 'cv', 'saved', 'gov']) { const n = Math.min(100, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', 'nope_' + x, n); } }
+        if (b.k === 'gender') this.evAdd('gender', String(+b.v || 0));
         return json({ ok: true });
       }
       if (req.method === 'POST' && p === '/client/ping') return this.clientPing(req, b);
@@ -1119,6 +1123,16 @@ export class Db {
         (top.length ? 'الأكثر بحثاً:\n' + top.map((x, i) => `${i + 1}. ${x.v} — ${x.n}`).join('\n') : 'لا يوجد بحث بعد.') +
         (zero.length ? '\n\n❌ بحثوا ولم يجدوا شيئاً (فرص لمصادر جديدة):\n' + zero.map(x => `• ${x.v} — ${x.n}`).join('\n') : '');
       kb = [per('qs', days), [{ text: '🔄 تحديث', callback_data: v }], back];
+    } else if (k === 'nt') {   // 3.10.8: جودة إشعارات التطبيق
+      const m = Object.fromEntries(this.evBy('nt', days).map(x => [x.v, x.n]));
+      const g = Object.fromEntries(this.evBy('gender', 3650).map(x => [x.v, x.n]));
+      const sent = m.sent || 0, nope = m.nope_n || 0, pc = x => sent ? Math.round(100 * (x || 0) / sent) + '%' : '—';
+      text = `🔔 إشعارات الفرص — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n📨 أُرسل: ${sent} فرصة في الإشعارات\n` +
+        `• 🎯 اختصاصه: ${m.spec || 0} (${pc(m.spec)})\n• 📄 سيرته 60%+: ${m.cv || 0} (${pc(m.cv)})\n• 🔎 بحث محفوظ: ${m.saved || 0} (${pc(m.saved)})\n\n` +
+        `🚫 استُبعد قبل الإرسال:\n• بلا مسمى: ${m.s_untitled || 0}\n• تدريبات (المفتاح معطّل): ${m.s_train || 0}\n• موجّه للجنس الآخر: ${m.s_gender || 0}\n• خارج محافظاته: ${m.s_gov || 0}\n\n` +
+        `👎 «لا تناسبني»: ${m.nope_clicks || 0} ضغطة على ${nope} فرصة (${pc(nope)} من المرسل)\n   حسب السبب: اختصاص ${m.nope_spec || 0} • سيرة ${m.nope_cv || 0} • بحث ${m.nope_saved || 0} • محافظة فقط ${m.nope_gov || 0}\n\n` +
+        `👤 الجنس (كل الوقت): ذكر ${g['1'] || 0} • أنثى ${g['2'] || 0} • لم يحدد ${g['3'] || 0}`;
+      kb = [per('nt', days), [{ text: '🔄 تحديث', callback_data: v }], back];
     } else if (k === 'ap') {
       const since = Date.now() - Math.max(days, 30) * DAY;
       const M = { link: '🔗 رابط', mail: '📧 إيميل', wa: '💬 واتساب', call: '📞 اتصال', form: '📋 نموذج' };
@@ -1396,6 +1410,7 @@ export class Db {
         [{ text: '🔔 اشتراكي بالفرص', callback_data: 'u:edit' }, { text: '🤖 مشتركو البوت', callback_data: 'bs' }],
         [{ text: '📚 مكتبة الملفات', callback_data: 'lb' }, { text: '🛡 فلتر المحتوى', callback_data: 'mf' }],
         [{ text: '🔍 ماذا يبحثون', callback_data: 'qs:7' }, { text: '📨 التقديم', callback_data: 'ap:7' }],
+        [{ text: '🔔 الإشعارات', callback_data: 'nt:7' }],
         [{ text: '🏚 أسوأ المصادر', callback_data: 'ws' }, { text: '🧯 القراءات', callback_data: 'rq' }],
         [{ text: muted ? '🔔 تشغيل التنبيهات' : '🔕 إيقاف التنبيهات', callback_data: 'mute' }, { text: '❓ مساعدة', callback_data: 'h' }]];
     }
@@ -1706,7 +1721,7 @@ export class Db {
     // 3.9: فلتر المحتوى: 2 محجوب، 1 مراجعة (لا يظهر في أي مكان قبل الموافقة)
     const mo = moderate(text, c, { kw: this.modKw() });
     const hid = mo.level === 2 ? 6 : mo.level === 1 ? 5 : 0;
-    const fl = [mo.female && 'f', mo.phoneOnly && !mo.female && !mo.male && 'ph', formalOrg(text, c) && 'of'].filter(Boolean).join(',');
+    const fl = [mo.female && 'f', mo.male && !mo.female && 'm', mo.phoneOnly && !mo.female && !mo.male && 'ph', formalOrg(text, c) && 'of'].filter(Boolean).join(',');
     this.run(
       `INSERT INTO jobs(k1,k2,url,title,org,specs,govs,sector,deadline,posted,created,src,srcs,apply,text,shared_by,updated,image,doubt,kind,tcat,bond,hidden,mod,mod_why,flags,sid,hay,untitled) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?)`,
       k1, k2, url, c.title, c.org, c.specs.join(','), c.govs.join(','), c.sector, c.deadline, posted, now, src, src,
@@ -1835,6 +1850,17 @@ export class Db {
 
   ingest(b) {
     const out = { added: 0, dup: 0, seen: 0, notjob: 0, old: 0, expired: 0, short: 0, learn: 0 };
+    // 3.10.8: إعادة حساب علامات الجنس (f/m) لفرص آخر 30 يوماً مرة واحدة
+    if (!this._gfix && (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1') {
+      this._gfix = 1;
+      for (const r of this.q(`SELECT id, title, org, text, flags FROM jobs WHERE created > ? AND hidden IN (0,5)`, Date.now() - 30 * DAY)) {
+        const mo = moderate(r.text || '', { title: r.title, org: r.org }, { kw: this.modKw() });
+        const old = String(r.flags || '').split(',').filter(x => x && x !== 'f' && x !== 'm');
+        const nf = [mo.female && 'f', mo.male && !mo.female && 'm', ...old].filter(Boolean).join(',');
+        if (nf !== (r.flags || '')) this.run(`UPDATE jobs SET flags=?, updated=? WHERE id=?`, nf, Date.now(), r.id);
+      }
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('gender_fix','1')`);
+    }
     if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '3') {   // 3.9.7: تنظيف ترويج القنوات من فرص آخر 30 يوماً
       this._pfix = true;
       for (const r of this.q(`SELECT id, text FROM jobs WHERE created > ?`, Date.now() - 30 * DAY)) {
@@ -2844,7 +2870,7 @@ export class Db {
     try { await this.ensureHook(origin); } catch (_) { /* */ }
     try { out.apk = await this.apkPin(cfg, origin); } catch (e) { out.apk = String(e).slice(0, 100); }
     try { await this.subsDaily(cfg); } catch (_) { /* */ }
-    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '3') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
+    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '3' || (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
     out.review = await this.reviewTick();
     try { this.secBackfill(); } catch (_) { /* */ }
     try { await this.srcWeekly(); } catch (_) { /* */ }

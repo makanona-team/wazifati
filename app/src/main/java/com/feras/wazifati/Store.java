@@ -36,6 +36,12 @@ public final class Store extends SQLiteOpenHelper {
         public int tr = 50, verified, untitled;
         public String flags = "";
         public boolean phoneOnly() { return ("," + flags + ",").contains(",ph,"); }
+        public boolean hasFlag(String f) { return ("," + flags + ",").contains("," + f + ","); }
+        /** 3.10.1: تدريب/ورشة/فعالية (ليست وظيفة) */
+        public boolean training() {
+            if (("," + specs + ",").contains(",training,")) return true;
+            return TRAIN.matcher(title == null ? "" : title).find();
+        }
         /** إعلان عام بأكثر من 3 اختصاصات أو بلا اختصاص/مسمى ← «غير مصنّف» في آخر القائمة */
         public boolean unclassified() {
             if (untitled == 1) return true;
@@ -45,6 +51,7 @@ public final class Store extends SQLiteOpenHelper {
         }
     }
 
+    static final java.util.regex.Pattern TRAIN = java.util.regex.Pattern.compile("(تدريب|تدريبي|دورة|دورات|ورشة|ورشات|جلسة تعريفية|جلسات|برنامج تأهيل|منحة|منح|تطوع|زمالة|مسابقة|ندوة|مؤتمر|هاكاثون|استعد لفرص|استعدّ لفرص|bootcamp|workshop|training|webinar|fellowship|scholarship|volunteer)", java.util.regex.Pattern.CASE_INSENSITIVE);
     private static Store inst;
     public static final long DAY = 86_400_000L;
 
@@ -142,8 +149,8 @@ public final class Store extends SQLiteOpenHelper {
 
     /** الإعدادات التي تُحفظ على الخادم (تعود بعد حذف التطبيق وإعادة تثبيته). */
     static final String[] SYNC_SETS = {"specs", "govs", "sectors", "favs", "applied", "hidden", "t_cats", "t_govs"};
-    static final String[] SYNC_BOOLS = {"unk", "notify", "hide_expired", "remind", "quiet", "show_match", "cv_notify", "hide_doubt", "t_notify"};
-    static final String[] SYNC_INTS = {"digest_hour", "quiet_from", "quiet_to", "cv_threshold", "cv_remind"};
+    static final String[] SYNC_BOOLS = {"unk", "notify", "hide_expired", "remind", "quiet", "show_match", "cv_notify", "hide_doubt", "t_notify", "notify_training"};
+    static final String[] SYNC_INTS = {"digest_hour", "quiet_from", "quiet_to", "cv_threshold", "cv_remind", "gender_v"};
 
     public static JSONObject prefsJson(Context c) throws Exception {
         JSONObject j = new JSONObject();
@@ -401,6 +408,10 @@ public final class Store extends SQLiteOpenHelper {
         public boolean matchGovSector(Job j) {
             return part(govs, j.govs, "unknown", "all") && part(sectors, j.sector, "unknown", null);
         }
+
+        /** 3.10.1: المحافظة فقط (شرط أساسي للإشعارات) */
+        public boolean matchGov(Job j) { return part(govs, j.govs, "unknown", "all"); }
+        public boolean hasSpecs() { return !specs.isEmpty(); }
 
         /** مطابقة الاختصاص ونوع الجهة فقط (عند اختيار محافظة سريعة). */
         public boolean matchNoGov(Job j) {

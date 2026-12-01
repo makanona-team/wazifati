@@ -64,6 +64,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".NotifReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".JobsWidget"
             android:exported="true"
             android:label="وظيفتي">
