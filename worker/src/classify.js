@@ -217,7 +217,8 @@ export function findTitle(text) {
       for (const nx of lines.slice(i + 1, i + 4)) { const c = cleanLine(nx); if (c.length >= 3 && !/^[#\d\s\-]+$/.test(c)) return shortTitle(c); }
     }
   }
-  for (const ln of lines.slice(0, 8)) {
+  for (const ln0 of lines.slice(0, 8)) {
+    const ln = ln0.replace(/^(\s*#[^\s#]+)+\s*/u, '');   // 4.0.20: «#محافظات #مهندسين فرص عمل…» ← بلا الوسوم
     const c = cleanLine(ln);
     if (c.length < 4 || c.length > 120) continue;
     if (/^[#\d\s\-–.]+$/.test(c)) continue;   // رقم تسلسلي للقناة (مثل 4295 في وظّفني)
@@ -226,6 +227,7 @@ export function findTitle(text) {
     const cn = norm(c);
     if (GENERIC_LINE.test(cn) && c.length < 45 && !SPECS.some(s => s.re.test(cn))) continue;
     if (/^(السلام|مرحبا|اهلا|صباح|مساء|hello|hi|dear)/i.test(cn)) continue;
+    if (/^(ال)?(منظمه|شركه|مؤسسه|جمعيه|هيئه|organization|organisation|company)\s*[^\s]{1,25}$/i.test(cn) && lines.length > 3) continue;   // «منظمةPIN» سطر الجهة وليس المسمى
     if (badTitle(c)) continue;   // 3.9: عنوان فقرة أو اسم مدينة ليس مسمى وظيفياً
     const an = cn.match(ANNOUNCE);
     if (an && an[1].length >= 3) return shortTitle(cleanLine(an[1]));
@@ -372,7 +374,9 @@ export function jobScore(text, c, opts = {}) {
   if (links >= 2 && plain.length < 120) { s -= 2; why.push('روابط فقط'); }
   if (opts.image) s += 1;
   let verdict = s >= 3 ? 'ok' : s >= 1 ? 'doubt' : 'reject';
-  if ((promo || sale) && s < 5) verdict = 'reject';
+  // 4.0.20: ترويج عالق بإعلان مكتمل (موعد + رابط/جهة + مكان/اختصاص) لا يُسقطه
+  const strong = (c.deadline ? 1 : 0) + (c.apply ? 1 : 0) + (c.org ? 1 : 0) + (!c.govs.includes('unknown') ? 1 : 0) + (c.specs[0] !== 'other' ? 1 : 0);
+  if ((promo || sale) && s < 5 && !(promo && !sale && strong >= 3 && s >= 1)) verdict = 'reject';
   return { score: s, verdict, why };
 }
 
@@ -537,7 +541,7 @@ const APPLY_LINE = /(تقديم|التقديم|للتقديم|قدم|سيره|ا
 // 3.9.10: روابط الترويج: تيليغرام، مجموعات وقنوات واتساب، صفحات التواصل (فيسبوك، إنستغرام، تويتر/X، تيك توك، يوتيوب)
 // (رابط wa.me/رقم يبقى لأنه وسيلة تقديم)
 const TG_LINK = /(?:https?:\/\/)?(?:www\.|m\.)?(?:t\.me|telegram\.me|telegram\.dog|chat\.whatsapp\.com|whatsapp\.com\/channel|facebook\.com|fb\.com|fb\.me|fb\.watch|instagram\.com|instagr\.am|twitter\.com|x\.com|tiktok\.com|youtube\.com|youtu\.be|threads\.net|snapchat\.com)(?:\/[^\s]*)?|(?<![\w.\/])@[A-Za-z][\w]{3,}(?![\w.]*@)(?!\.\w)/gi;
-const FOLLOW_LINE = /(^|[^\p{L}])(تابع|تابعي|تابعنا|تابعونا|تابعوا|follow)(\s|$)[^\n]{0,60}(تلغرام|تليغرام|تيليغرام|تيليجرام|تلجرام|telegram|واتساب|واتس|وتساب|whatsapp|فيسبوك|فيس|facebook|انستغرام|انستا|instagram|تويتر|يوتيوب|تيك توك|لينكد|linkedin|قناه|منصه|صفحه|مجموعه|حساب)/iu;
+const FOLLOW_LINE = /(^|[^\p{L}])[وف]?(تابع|تابعي|تابعنا|تابعونا|تابعوا|follow)(\s|$)[^\n]{0,60}(تلغرام|تليغرام|تيليغرام|تيليجرام|تلجرام|telegram|واتساب|واتس|وتساب|whatsapp|فيسبوك|فيس|facebook|انستغرام|انستا|instagram|تويتر|يوتيوب|تيك توك|لينكد|linkedin|قناه|منصه|صفحه|مجموعه|حساب)/iu;
 const SITE_LINE = /(منصه|صفحه|قناه|مجموعه|شبكه|موقع)\s+[^\n]{1,30}\s+(للوظايف|للتوظيف|لفرص العمل|للفرص)[^\n]{0,40}(تلغرام|تليغرام|تيليجرام|telegram|واتساب|واتس|whatsapp|فيسبوك|facebook|👇|$)/iu;
 export function cleanPromo(text) {
   const lines = String(text || '').split('\n');
@@ -569,7 +573,7 @@ export function cleanPromo(text) {
     const next = lines[i + 1] || '';
     const nextTg = TG_LINK.test(next); TG_LINK.lastIndex = 0;
     if (PROMO_LINE.test(n) && (nextTg || /[:：]\s*$/.test(ln.trim())) && !APPLY_LINE.test(n)) continue;
-    if (/(يرجي مشاركه|شاركوا المنشور|ليعم النفع|نحاول دايما التحقق|نشر فرص عمل|ننشر فرص|لنشر اعلاناتكم|لنشر اعلانك)/.test(n)) continue;
+    if (/(كن اول من يعرف|كونوا اول من يعرف|ليصلك كل جديد|لتصلك الفرص|يرجي مشاركه|شاركوا المنشور|ليعم النفع|نحاول دايما التحقق|نشر فرص عمل|ننشر فرص|لنشر اعلاناتكم|لنشر اعلانك)/.test(n)) continue;
     // 4.0.18: «تابع منصة آدم للوظائف على تيليجرام 👇» وأمثالها (المفرد والمؤنث، ومنصة/صفحة/قناة … للوظائف)
     if (!/\d{6,}|https?:|wa\.me|@\S+\.\w/.test(ln.replace(/\s+/g, '')) && !APPLY_LINE.test(n.replace(/واتس(اب)?|whatsapp/gi, '')) && (FOLLOW_LINE.test(n) || SITE_LINE.test(n))) continue;
     // سطر دعوة ينتهي بـ👇 وكان بعده رابط قناة حُذف أو لا شيء بعده

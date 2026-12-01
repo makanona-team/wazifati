@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.19';
+const VERSION = '4.0.20';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -1000,6 +1000,7 @@ export class Db {
         return this.botPanel(m.chat.id, null, 'dk', ad, m.from.id);
       }
     }
+    if (!text.startsWith('/') && text.length >= 120 && text.split('\n').filter(x => x.trim()).length >= 3) return this.botForward(m);   // 4.0.20: نص إعلان منسوخ (ليس تحويلاً) ← نفس المعالجة
     if (ad && (text === '/start' || text === '🛠 لوحة التحكم' || CMD[text.split(/[\s@]/)[0]])) {
       if (text === '/start') await send('👋 أهلاً بك يا أدمن «وظيفتي».', { reply_markup: { keyboard: [[{ text: '🛠 لوحة التحكم' }]], resize_keyboard: true, is_persistent: true } });
       if (text && !text.startsWith('/') && text !== '🛠 لوحة التحكم' && text.length >= 2) return this.botSearch(m.chat.id, text, 'j', 0, null, m.from.id);
@@ -2056,15 +2057,15 @@ export class Db {
       }
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('gender_fix','1')`);
     }
-    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '4') {   // 4.0.18: «تابع منصة … للوظائف 👇»، الهاشتاغات، وعناوين «المسمى الوظيفي | Position»
+    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5') {   // 4.0.18: «تابع منصة … للوظائف 👇»، الهاشتاغات، وعناوين «المسمى الوظيفي | Position»
       this._pfix = true;
       for (const r of this.q(`SELECT id, title, text FROM jobs WHERE created > ?`, Date.now() - 30 * DAY)) {
         const t = this.cleanKeep(r.text || '');
         let ti = r.title;
-        if (isLabelTitle(r.title || '')) { const f = findTitle(t || r.text || ''); if (f && !isLabelTitle(f)) ti = f; }
+        if (isLabelTitle(r.title || '') || /^\s*#/.test(r.text || '') || /^(ال)?(منظمه|شركه|مؤسسه|جمعيه|هيئه)\s*[^\s]{1,25}$/.test(norm(r.title || ''))) { const f = findTitle(t || r.text || ''); if (f && !isLabelTitle(f)) ti = f; }
         if ((t && t !== r.text) || ti !== r.title) this.run(`UPDATE jobs SET text=?, title=?, hay=NULL, updated=? WHERE id=?`, t || r.text, ti, Date.now(), r.id);   // updated ← يُعدَّل منشور القناة أيضاً
       }
-      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','4')`);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','5')`);
     }
     if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '2') {   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
       this._mfix = true;
@@ -2583,6 +2584,7 @@ export class Db {
     if (g.some(x => !['abroad', 'unknown', 'remote', 'all'].includes(x))) return true;
     if (g.includes('all')) return true;
     if (g.includes('remote')) return /(سوريا|سوريه|syria)/.test(t);
+    if (!g.includes('abroad') && /(في سوريا|في سوريه|داخل سوريا|داخل سوريه|انحاء سوريا|محافظات سوريا|in syria|across syria|syria based)/.test(t)) return true;   // 4.0.20: «للعمل في سوريا» بلا محافظة محددة
     return !!lenient && !g.includes('abroad');   // المناقصات: غالباً بلا محافظة
   }
 
