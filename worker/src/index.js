@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.14';
+const VERSION = '4.0.15';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -230,6 +230,7 @@ export class Db {
       created INTEGER, src TEXT, hidden INTEGER DEFAULT 0)`);
     this.run(`CREATE INDEX IF NOT EXISTS learn_k1 ON learn(k1)`);
     // 3.8: حسابات القراءة (s1/s2 من الجلسات القديمة، b* مضافة من البوت؛ الجلسة مشفّرة)
+    this.run(`CREATE TABLE IF NOT EXISTS rdr_ent (acct TEXT, key TEXT, v TEXT, at INTEGER, PRIMARY KEY(acct,key))`);
     this.run(`CREATE TABLE IF NOT EXISTS rdr (k TEXT PRIMARY KEY, phone TEXT, uid TEXT, name TEXT, uname TEXT, state TEXT, sess TEXT,
       created INTEGER, upd INTEGER, paused INTEGER DEFAULT 0, flood_until INTEGER DEFAULT 0, err TEXT, adm TEXT, warned TEXT,
       last_run INTEGER, chat TEXT, code TEXT, pass TEXT, step TEXT, cancel INTEGER DEFAULT 0)`);
@@ -646,6 +647,7 @@ export class Db {
         if (p === '/tg/rq') return this.rqGate(url.searchParams.get('fast') === '1', url.searchParams.get('ev') || '');
         if (p === '/cron/tick') return json(await this.cronTick());
         if (p === '/tg/rdr/report') return this.rdrReport(b);
+        if (p === '/tg/entcache') return this.entCache(b, url);
         if (p === '/tg/rdr/login' && req.method === 'GET') return this.rdrLoginGet(url.searchParams.get('k') || '');
         if (p === '/tg/rdr/login') return this.rdrLoginStep(b);
         if (p === '/tg/digest') return this.digest(!!b.force);
@@ -3930,6 +3932,18 @@ export class Db {
   }
   dmTime(t) { return new Date(+t + 3 * 3600e3).toISOString().slice(5, 16).replace('T', ' '); }
 
+  entCache(b, url) {
+    const k = String((b && b.k) || url.searchParams.get('k') || '').slice(0, 20); if (!k) return json({ ok: false });
+    if (b && (b.items || b.drop)) {
+      const now = Date.now();
+      for (const [key, v] of Object.entries(b.items || {}).slice(0, 2000)) this.run(`INSERT OR REPLACE INTO rdr_ent(acct,key,v,at) VALUES(?,?,?,?)`, k, String(key).slice(0, 120), String(v).slice(0, 80), now);
+      for (const key of (b.drop || []).slice(0, 500)) this.run(`DELETE FROM rdr_ent WHERE acct=? AND key=?`, k, String(key));
+      return json({ ok: true });
+    }
+    const items = {}; for (const r of this.q(`SELECT key,v FROM rdr_ent WHERE acct=?`, k)) items[r.key] = r.v;
+    return json({ items });
+  }
+
   rdrReport(b) {
     const k = String(b.k || '').slice(0, 20); if (!k) return json({ ok: false });
     const now = Date.now(), prev = this.one(`SELECT * FROM rdr WHERE k=?`, k);
@@ -3952,7 +3966,7 @@ export class Db {
       if (w && w !== r.warned) notes.push(`⚠️ حساب القراءة «${label}» ليس مشرفاً في: ${w}\nأضفه مشرفاً بصلاحية النشر، وحتى ذلك يقرأ الوظائف فقط ولا يؤرشف الملفات.`);
       if (w !== (r.warned || '')) this.run(`UPDATE rdr SET warned=? WHERE k=?`, w, k);
       if (b.uid) { const ids = new Set(String((this.one(`SELECT v FROM meta WHERE k='reader_ids'`) || {}).v || '').split(',').filter(Boolean)); ids.add(String(b.uid)); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('reader_ids',?)`, [...ids].join(',')); }
-      for (const [e, n] of [['rdr_read', b.read], ['rdr_arch', b.arch], ['rdr_srch', b.srch]]) if (+n) this.evAdd(e, k, +n);
+      for (const [e, n] of [['rdr_read', b.read], ['rdr_arch', b.arch], ['rdr_srch', b.srch], ['rdr_res', b.resolves], ['rdr_hit', b.hits], ['rdr_flood', b.floods], ['rdr_flood_s', b.flood_s]]) if (+n) this.evAdd(e, k, +n);
       this.evAdd('rdr_runs', k);
     }
     for (const t of notes) this.ctx.waitUntil(this.notifyAdmins(t));
@@ -4085,12 +4099,14 @@ export class Db {
       const r = this.one(`SELECT * FROM rdr WHERE k=?`, k);
       if (r) return { text: `🗑 فصل الحساب «${r.name || r.phone}»؟\nتُحذف جلسته من الخادم ويتوقف عن العمل. لإبعاده نهائياً احذف أيضاً جلسة «Wazifati Reader» من إعدادات تيليغرام ← الأجهزة في هاتفه.`, kb: [[{ text: '✅ نعم، افصله', callback_data: 'ac:xx:' + k }, { text: 'إلغاء', callback_data: 'rd' }]] };
     }
-    if (op === 'xx' && owner) { this.run(`DELETE FROM rdr WHERE k=? AND k LIKE 'b%'`, k); this.evAdd('rdr_removed'); }
+    if (op === 'xx' && owner) { this.run(`DELETE FROM rdr WHERE k=? AND k LIKE 'b%'`, k); this.run(`DELETE FROM rdr_ent WHERE acct=?`, k); this.evAdd('rdr_removed'); }
     // اللوحة
     const now = Date.now();
     const rows = this.q(`SELECT * FROM rdr WHERE state<>'login' OR upd>? ORDER BY CASE WHEN k LIKE 's%' THEN 0 ELSE 1 END, k`, now - 3600e3);
     const by = (e, d) => Object.fromEntries(this.evBy(e, d).map(x => [x.v, x.n]));
-    const r1 = by('rdr_read', 1), r7 = by('rdr_read', 7), a1 = by('rdr_arch', 1), a7 = by('rdr_arch', 7), q1 = by('rdr_srch', 1), q7 = by('rdr_srch', 7);
+    const r1 = by('rdr_read', 1), r7 = by('rdr_read', 7), a1 = by('rdr_arch', 1), a7 = by('rdr_arch', 7), q1 = by('rdr_srch', 1), q7 = by('rdr_srch', 7), rs1 = by('rdr_res', 1), rs7 = by('rdr_res', 7), h1 = by('rdr_hit', 1), f1 = by('rdr_flood', 1), f7 = by('rdr_flood', 7), fs1 = by('rdr_flood_s', 1);
+    const ents = Object.fromEntries(this.q(`SELECT acct, COUNT(*) n FROM rdr_ent GROUP BY acct`).map(x => [x.acct, x.n]));
+    const dur = s => s >= 3600 ? Math.round(s / 360) / 10 + ' س' : s >= 60 ? Math.round(s / 60) + ' د' : s + ' ث';
     const tg = JSON.parse((this.one(`SELECT v FROM meta WHERE k='tg_account'`) || {}).v || 'null');
     const L = [], kb = [];
     let working = 0;
@@ -4102,7 +4118,9 @@ export class Db {
       let adm = ''; try { const a = JSON.parse(r.adm || 'null'); if (a) { const miss = [!a.arch && 'الأرشيف', !a.lib && 'المكتبة'].filter(Boolean); if (miss.length) adm = `\n   ⚠️ ليس مشرفاً في: ${miss.join('، ')} (يقرأ فقط)`; } } catch (_) { /* */ }
       L.push(`${i + 1}) ${ico} ${nm}: ${r.name || r.phone || '—'}${r.uname ? ' @' + r.uname : ''}` +
         (r.paused ? ' — موقوف يدوياً' : r.state === 'dead' ? ' — انتهت الجلسة، أعد ربطه' : r.state === 'failed' ? ' — فشل الربط: ' + (r.err || '') : r.state === 'login' ? ' — جارٍ الربط' : flood ? ' — محظور مؤقتاً حتى ' + this.dmTime(r.flood_until) : '') +
-        (r.state === 'ok' || r.state === 'dead' ? `\n   📖 قرأ: اليوم ${r1[r.k] || 0} • أسبوع ${r7[r.k] || 0}\n   🗄 أرشف: اليوم ${a1[r.k] || 0} • أسبوع ${a7[r.k] || 0}\n   🔎 بحث: اليوم ${q1[r.k] || 0} • أسبوع ${q7[r.k] || 0}` +
+        (r.state === 'ok' || r.state === 'dead' ? `\n   📖 قرأ: اليوم ${r1[r.k] || 0} • أسبوع ${r7[r.k] || 0}\n   🗄 أرشف: اليوم ${a1[r.k] || 0} • أسبوع ${a7[r.k] || 0}\n   🔎 بحث: اليوم ${q1[r.k] || 0} • أسبوع ${q7[r.k] || 0}\n   🧠 ذاكرة القنوات: ${ents[r.k] || 0} • من الذاكرة اليوم ${h1[r.k] || 0} • طلبات بحث بالاسم اليوم ${rs1[r.k] || 0} (أسبوع ${rs7[r.k] || 0})` +
+          (f1[r.k] || f7[r.k] ? `\n   🐢 إنذارات تيليغرام: اليوم ${f1[r.k] || 0}${fs1[r.k] ? ' (' + dur(fs1[r.k]) + ')' : ''} • أسبوع ${f7[r.k] || 0}` : '') +
+          (flood ? `\n   ⏰ يعود متوقعاً: ${this.dmTime(r.flood_until)} (بعد ${dur(Math.round((r.flood_until - now) / 1000))})` : '') +
           (r.last_run ? `\n   🕐 آخر تشغيل: ${this.dmTime(r.last_run)}` : '') + (r.err && r.state === 'ok' ? `\n   ⚠️ ${r.err}` : '') : '') + adm);
       if (owner && r.state !== 'login') {
         const row = [{ text: `${i + 1}) ${r.paused ? '▶️ تشغيل' : '⏸ إيقاف'}`, callback_data: 'ac:pz:' + r.k }];
