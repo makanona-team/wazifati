@@ -4329,6 +4329,17 @@ public class MainActivity extends Activity {
                     TextView full = text(this, str(o, "text"), 13, TEXT, false);
                     full.setTextIsSelectable(true);
                     rw.addView(full, lpm(this, -1, -2, 4, 0));
+                    // 3.10.9: المنشور الأصلي + النص قبل التنظيف + التعديل قبل الموافقة
+                    if (o.optInt("edited") == 1) rw.addView(text(this, "✏️ عُدّلت", 12, GREEN, true));
+                    LinearLayout tools = row(this);
+                    final String ourl = str(o, "url");
+                    final TextView titleV = (TextView) rw.getChildAt(0);
+                    if (!ourl.isEmpty()) { Button ob = button(this, "🔗 الأصلي", false); ob.setOnClickListener(v -> openUrl(ourl)); tools.addView(ob, weight()); }
+                    if (o.optInt("raw") == 1) { Button rb = button(this, "📄 قبل التنظيف", false); rb.setOnClickListener(v -> reviewRawDialog(id, full)); tools.addView(rb, weight()); }
+                    Button eb = button(this, "✏️ تعديل", false);
+                    eb.setOnClickListener(v -> reviewEditDialog(o, titleV, full));
+                    tools.addView(eb, weight());
+                    rw.addView(tools, lpm(this, -1, -2, 6, 0));
                     LinearLayout br = row(this);
                     Button yes = button(this, chanRevState == 0 ? "✅ موافق" : "✅ موافق وانشر", true), no = button(this, chanRevState == 0 ? "❌ رفض" : "↩ تراجع", false);
                     yes.setEnabled(o.optInt("expired") != 1);
@@ -4665,6 +4676,85 @@ public class MainActivity extends Activity {
         JSONObject j = new JSONObject();
         try { for (int i = 0; i + 1 < kv.length; i += 2) j.put(String.valueOf(kv[i]), kv[i + 1]); } catch (Exception ignored) { }
         return j;
+    }
+
+    /** 3.10.9: النص الأصلي وما حذفه التنظيف؛ تحديد أسطر لإرجاعها (ويتعلّم التطبيق ألا يحذفها) */
+    private void reviewRawDialog(long id, TextView full) {
+        get("/admin/channel/raw?id=" + id, r -> {
+            JSONArray rm = r.optJSONArray("removed");
+            int n = rm == null ? 0 : rm.length();
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            int pd = dp(this, 14); box.setPadding(pd, pd, pd, pd);
+            box.addView(text(this, "✂️ ما حذفه التطبيق (" + n + "):", 14, ORANGE, true));
+            final android.widget.CheckBox[] cb = new android.widget.CheckBox[n];
+            for (int i = 0; i < n; i++) {
+                JSONObject x = rm.optJSONObject(i);
+                cb[i] = new android.widget.CheckBox(this);
+                android.text.SpannableString sp = new android.text.SpannableString(str(x, "line") + "\n↳ " + str(x, "why"));
+                sp.setSpan(new android.text.style.StrikethroughSpan(), 0, str(x, "line").length(), 0);
+                cb[i].setText(sp); cb[i].setTextColor(TEXT); cb[i].setTag(str(x, "line"));
+                box.addView(cb[i]);
+            }
+            box.addView(text(this, "\n📄 النص الأصلي كاملاً:", 14, TEXT, true));
+            TextView rawV = text(this, str(r, "raw"), 13, MUTED, false); rawV.setTextIsSelectable(true);
+            box.addView(rawV);
+            android.widget.ScrollView sv = new android.widget.ScrollView(this); sv.addView(box);
+            AlertDialog.Builder bd = new AlertDialog.Builder(this).setTitle("📄 قبل التنظيف").setView(sv).setNegativeButton("إغلاق", null);
+            if (!str(r, "url").isEmpty()) bd.setNeutralButton("🔗 الأصلي", (d, w) -> openUrl(str(r, "url")));
+            if (n > 0) bd.setPositiveButton("↩️ أرجِع المحدد", (d, w) -> {
+                JSONArray back = new JSONArray();
+                for (android.widget.CheckBox c : cb) if (c.isChecked()) back.put(String.valueOf(c.getTag()));
+                if (back.length() == 0) return;
+                post("/admin/channel/edit", jo("id", id, "restore", back), z -> {
+                    get("/admin/channel/raw?id=" + id, q -> full.setText(str(q, "text")));
+                    Toast.makeText(this, "↩️ أُرجع " + back.length() + " سطر — ولن يحذف التطبيق أمثاله بعد الآن", Toast.LENGTH_LONG).show();
+                });
+            });
+            bd.show();
+        });
+    }
+
+    /** 3.10.9: تعديل المسمى والجهة والاختصاص والمحافظة والنص قبل الموافقة — والتطبيق يتعلّم منه */
+    private void reviewEditDialog(JSONObject o, TextView titleV, TextView full) {
+        final long id = o.optLong("id");
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pd = dp(this, 14); box.setPadding(pd, pd, pd, pd);
+        android.widget.EditText et = new android.widget.EditText(this), eo = new android.widget.EditText(this), ex = new android.widget.EditText(this);
+        et.setText(str(o, "title")); eo.setText(str(o, "org")); ex.setText(str(o, "text"));
+        et.setHint("المسمى"); eo.setHint("الجهة (تُحفظ ليتعرّف عليها التطبيق مستقبلاً)"); ex.setHint("النص");
+        ex.setMinLines(4);
+        box.addView(text(this, "المسمى:", 13, MUTED, false)); box.addView(et);
+        box.addView(text(this, "الجهة:", 13, MUTED, false)); box.addView(eo);
+        final java.util.LinkedHashSet<String> sp = new java.util.LinkedHashSet<>(), gv = new java.util.LinkedHashSet<>();
+        for (String x : str(o, "specs").split(",")) if (!x.isEmpty()) sp.add(x);
+        for (String x : str(o, "govs").split(",")) if (!x.isEmpty()) gv.add(x);
+        Button bs = button(this, "🏷 الاختصاص: " + Labels.names(Labels.SPECS, String.join(",", sp)), false);
+        Button bg = button(this, "📍 المحافظة: " + Labels.names(Labels.GOVS, String.join(",", gv)), false);
+        bs.setOnClickListener(v -> pickMulti("🏷 الاختصاص", Labels.SPECS, sp, () -> bs.setText("🏷 الاختصاص: " + Labels.names(Labels.SPECS, String.join(",", sp)))));
+        bg.setOnClickListener(v -> pickMulti("📍 المحافظة", Labels.GOVS, gv, () -> bg.setText("📍 المحافظة: " + Labels.names(Labels.GOVS, String.join(",", gv)))));
+        box.addView(bs); box.addView(bg);
+        box.addView(text(this, "النص:", 13, MUTED, false)); box.addView(ex);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this); sv.addView(box);
+        new AlertDialog.Builder(this).setTitle("✏️ تعديل قبل الموافقة").setView(sv).setNegativeButton("إلغاء", null)
+                .setPositiveButton("💾 حفظ", (d, w) -> post("/admin/channel/edit", jo("id", id, "title", et.getText().toString(), "org", eo.getText().toString(),
+                        "text", ex.getText().toString(), "specs", String.join(",", sp), "govs", String.join(",", gv)), z -> {
+                    titleV.setText(et.getText().toString()); full.setText(ex.getText().toString());
+                    JSONArray lr = z.optJSONArray("learned");
+                    StringBuilder ls = new StringBuilder();
+                    for (int q = 0; lr != null && q < lr.length(); q++) { if (ls.length() > 0) ls.append("، "); ls.append(lr.optString(q)); }
+                    Toast.makeText(this, "💾 حُفظ" + (ls.length() > 0 ? " — وتعلّم التطبيق: " + ls : ""), Toast.LENGTH_LONG).show();
+                })).show();
+    }
+
+    private void pickMulti(String title, java.util.LinkedHashMap<String, String> m, java.util.Set<String> sel, Runnable after) {
+        String[] keys = m.keySet().toArray(new String[0]), names = m.values().toArray(new String[0]);
+        boolean[] ch = new boolean[keys.length];
+        for (int i = 0; i < keys.length; i++) ch[i] = sel.contains(keys[i]);
+        new AlertDialog.Builder(this).setTitle(title).setMultiChoiceItems(names, ch, (d, i, c) -> ch[i] = c)
+                .setPositiveButton("تم", (d, w) -> { sel.clear(); for (int i = 0; i < keys.length; i++) if (ch[i]) sel.add(keys[i]); after.run(); })
+                .setNegativeButton("إلغاء", null).show();
     }
 
     private void post(String path, JSONObject body, Res after) { net("POST", path, body, after); }
