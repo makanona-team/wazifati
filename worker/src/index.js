@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.16';
+const VERSION = '4.0.17';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -612,7 +612,7 @@ export class Db {
       if (req.method === 'GET' && p === '/api') return json({ ok: true, app: 'wazifati', v: VERSION, now: Date.now(), login: !!this.env.GOOGLE_CLIENT_ID, ...this.minInfo(), flags: this.flagsObj() });
       if (req.method === 'POST' && p === '/client/report') return this.clientReport(b);
       if (req.method === 'POST' && p === '/client/ev') {
-        if (['status_share', 'bot_open', 'lsec'].includes(b.k)) this.evAdd(b.k);
+        if (['status_share', 'bot_open', 'lsec', 'job_img', 'cv_attach'].includes(b.k)) this.evAdd(b.k);
         // 3.9: إحصائيات البحث والتقديم من التطبيق (أعداد فقط، بلا ربط بشخص)
         if (b.k === 'q') this.logSearch(b.q, +b.n || 0, 'app');
         if (b.k === 'apply' && +b.id) { const M = { '🔗 رابط التقديم': 'link', '📧 إيميل': 'mail', '💬 واتساب': 'wa', '📞 اتصال': 'call', '📋 نموذج': 'form' }; this.evAdd('apply_click', M[b.m] || 'link'); this.jobEv(+b.id, 'apply'); }
@@ -1237,7 +1237,7 @@ export class Db {
         for (const sp of String(r.specs || '').split(',').filter(x => x && x !== 'other')) sps[sp] = (sps[sp] || 0) + r.n;
       }
       const tl = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 6);
-      text = `📨 التقديم — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n🖱 ضغطات «قدّم»: ${this.evSum('apply_click', days)}${meth ? '\n' + meth : ''}\n✔ سجّلوا في «طلباتي» أنهم قدّموا: ${this.evSum('applied', days)}\n\n` +
+      text = `📨 التقديم — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n🖱 ضغطات «قدّم»: ${this.evSum('apply_click', days)}${meth ? '\n' + meth : ''}\n✔ سجّلوا في «طلباتي» أنهم قدّموا: ${this.evSum('applied', days)}\n📎 إيميلات أُرفقت بها السيرة تلقائياً: ${this.evSum('cv_attach', days)}\n🖼 مشاركة الفرص كصورة: ${this.evSum('job_img', days)} • فتحوا الفرصة من الصورة: ${(this.one(`SELECT SUM(n) n FROM ev WHERE k='job_view' AND v='img' AND day>?`, this.dayDm(days)) || {}).n || 0}\n\n` +
         (tops.length ? 'الأكثر تقديماً:\n' + tops.map((r, i) => `${i + 1}. ${this.unNorm('', r.title).slice(0, 50)}${r.org ? ' — ' + String(r.org).slice(0, 25) : ''} — ${r.n} ضغطة${r.vw ? ` من ${r.vw} مشاهدة (${Math.round(100 * r.n / r.vw)}%)` : ''}`).join('\n') : 'لا يوجد تقديم مسجّل بعد.') +
         (tl(orgs).length ? '\n\n🏢 الجهات الأكثر طلباً:\n' + tl(orgs).map(([o, n]) => `• ${o} — ${n}`).join('\n') : '') +
         (tl(sps).length ? '\n\n🏷 الاختصاصات:\n' + tl(sps).map(([sp, n]) => `• ${LABELS.specs[sp] || sp} — ${n}`).join('\n') : '');

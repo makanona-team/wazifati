@@ -1169,17 +1169,10 @@ public class MainActivity extends Activity {
         String msg = applyMessage(j);
         LinearLayout c = card(this);
         c.addView(text(this, "⚡ تقديم سريع", 15, TEXT, true));
-        c.addView(text(this, "التقطنا طرق التواصل من نص الإعلان، مع رسالة جاهزة يمكنك تعديلها. تأكد من إرفاق سيرتك الذاتية.", 12, MUTED, false), lpm(this, -1, -2, 2, 6));
+        c.addView(text(this, "التقطنا طرق التواصل من نص الإعلان، مع رسالة جاهزة يمكنك تعديلها." + (Store.cvFile(this) != null ? " 📎 سيرتك الذاتية تُرفق تلقائياً بالإيميل." : " ارفع سيرتك من «المزيد ← سيرتي الذاتية» لتُرفق تلقائياً بالإيميل."), 12, MUTED, false), lpm(this, -1, -2, 2, 6));
         for (String e : mails) {
             Button b = button(this, "✉️ إيميل: " + e, true);
-            b.setOnClickListener(v -> {
-                try {
-                    Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + e + "?subject=" + Uri.encode("طلب توظيف: " + j.title) + "&body=" + Uri.encode(msg)));
-                    trackApply(j, "📧 إيميل");
-                    startActivity(i);
-                    Toast.makeText(this, "📎 لا تنسَ إرفاق سيرتك الذاتية", Toast.LENGTH_LONG).show();
-                } catch (Exception ex) { Toast.makeText(this, "لا يوجد تطبيق بريد", Toast.LENGTH_SHORT).show(); }
-            });
+            b.setOnClickListener(v -> { trackApply(j, "📧 إيميل"); sendApplyMail(j, e, msg); });
             c.addView(b, lpm(this, -1, -2, 0, 6));
         }
         for (String u : was) {
@@ -1209,6 +1202,62 @@ public class MainActivity extends Activity {
         });
         c.addView(cp);
         return c;
+    }
+
+    private void shareJobText(Store.Job j) {
+        String body = j.title + (j.org.isEmpty() ? "" : "\n" + j.org) + "\n📍 " + Labels.names(Labels.GOVS, j.govs)
+                    + (j.deadline.isEmpty() ? "" : "\n⏳ آخر موعد: " + j.deadline)
+                    + (j.apply.isEmpty() ? "" : "\nللتقديم: " + j.apply.replace("mailto:", ""))
+                    + (j.url.startsWith("http") ? "\nالإعلان: " + j.url : "") + "\n\n🔗 " + Api.base() + "/j/" + j.id + "?c=share\n— عبر تطبيق وظيفتي\n🔔 فرص اختصاصك تصلك على تيليغرام مجاناً: t.me/wazifati_bot?start=share";
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, body), "مشاركة الفرصة"));
+    }
+
+    /** 4.0.7: بطاقة صورة لفرصة واحدة (1080×1350) للمشاركة على واتساب وفيسبوك والحالة */
+    private void shareJobImage(Store.Job j) {
+        try {
+            int W = 1080, H = 1350, X = 90, TW = W - 180;
+            android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(W, H, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas cv = new android.graphics.Canvas(bm);
+            android.graphics.Paint bg = new android.graphics.Paint();
+            bg.setShader(new android.graphics.LinearGradient(0, 0, W, H, 0xFF0D47A1, 0xFF1E88E5, android.graphics.Shader.TileMode.CLAMP));
+            cv.drawRect(0, 0, W, H, bg);
+            android.text.TextPaint tp = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            tp.setColor(0xCCFFFFFF);
+            float y = drawRtl(cv, tp, j.tender() ? "📑 مناقصة / عرض سعر" : "💼 فرصة عمل", 44, true, X, 90, TW) + 30;
+            android.graphics.Paint card = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            card.setColor(Color.WHITE);
+            String title = j.title.length() > 120 ? j.title.substring(0, 118) + "…" : j.title;
+            String gov = Labels.names(Labels.GOVS, j.govs), spec = Labels.names(Labels.SPECS, j.specs);
+            List<String> lines = new ArrayList<>();
+            if (!j.org.isEmpty()) lines.add("🏢 " + j.org);
+            if (!gov.isEmpty()) lines.add("📍 " + gov);
+            if (!spec.isEmpty()) lines.add("🏷 " + spec);
+            int dl = Store.daysLeft(j);
+            if (!j.deadline.isEmpty()) lines.add("⏳ آخر موعد: " + j.deadline + (dl >= 0 && dl != Integer.MIN_VALUE ? (dl == 0 ? " (اليوم!)" : " (باقي " + dl + " يوم)") : ""));
+            float ch = rtlHeight(tp, title, 64, true, TW - 80) + 60;
+            for (String ln : lines) ch += rtlHeight(tp, ln, 40, false, TW - 80) + 14;
+            ch = Math.min(ch, H - y - 330);
+            cv.drawRoundRect(new android.graphics.RectF(X - 20, y, W - X + 20, y + ch), 44, 44, card);
+            tp.setColor(0xFF0D47A1);
+            float yy = drawRtl(cv, tp, title, 64, true, X + 40, y + 34, TW - 80) + 18;
+            tp.setColor(0xFF37474F);
+            for (String ln : lines) { if (yy > y + ch - 50) break; yy = drawRtl(cv, tp, ln, 40, false, X + 40, yy, TW - 80) + 14; }
+            float fy = H - 290;
+            tp.setColor(Color.WHITE);
+            float f2 = drawRtl(cv, tp, "التفاصيل وطريقة التقديم:", 40, true, X, fy, TW) + 6;
+            f2 = drawRtl(cv, tp, "📲 تطبيق «وظيفتي» المجاني — الرابط مع الصورة", 38, false, X, f2, TW) + 6;
+            drawRtl(cv, tp, "🔔 فرص اختصاصك يومياً: t.me/wazifati_bot", 38, false, X, f2, TW);
+            java.io.File dir = new java.io.File(getCacheDir(), "share");
+            dir.mkdirs();
+            java.io.File out = new java.io.File(dir, "wazifati-job.png");
+            try (java.io.FileOutputStream fo = new java.io.FileOutputStream(out)) { bm.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fo); }
+            Uri uri = androidx.core.content.FileProvider.getUriForFile(this, "com.feras.wazifati.files", out);
+            String txt = "💼 " + j.title + (gov.isEmpty() ? "" : " — " + gov) + "\nالتفاصيل والتقديم: " + Api.base() + "/j/" + j.id + "?c=img\n🔔 فرص اختصاصك تصلك مجاناً: t.me/wazifati_bot?start=img";
+            Intent si = new Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_TEXT, txt)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(si, "شارك صورة الفرصة"));
+            new Thread(() -> { try { Api.post("/client/ev", jo("k", "job_img")); } catch (Throwable ignored) { } }).start();
+        } catch (Throwable e) { Toast.makeText(this, "تعذّر إنشاء الصورة: " + e.getMessage(), Toast.LENGTH_LONG).show(); }
     }
 
     // ===== 3.3: صورة «فرص اليوم» لحالة واتساب =====
@@ -1297,6 +1346,31 @@ public class MainActivity extends Activity {
     }
 
     // ===== 3.2: «طلباتي» =====
+    /** 4.0.7: إيميل التقديم برسالة جاهزة، مع إرفاق ملف السيرة تلقائياً إن كان محفوظاً على الهاتف */
+    private void sendApplyMail(Store.Job j, String to, String msg) {
+        String subj = "طلب توظيف: " + j.title;
+        java.io.File cv = Store.cvFile(this);
+        if (cv != null) {
+            try {
+                Uri uri = androidx.core.content.FileProvider.getUriForFile(this, "com.feras.wazifati.files", cv);
+                String n = cv.getName().toLowerCase();
+                Intent i = new Intent(Intent.ACTION_SEND)
+                        .setType(n.endsWith(".pdf") ? "application/pdf" : n.endsWith(".docx") ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "application/octet-stream")
+                        .putExtra(Intent.EXTRA_EMAIL, new String[]{to}).putExtra(Intent.EXTRA_SUBJECT, subj).putExtra(Intent.EXTRA_TEXT, msg)
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                i.setSelector(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")));   // تطبيقات البريد فقط
+                startActivity(i);
+                Toast.makeText(this, "📎 أُرفقت سيرتك الذاتية: " + cv.getName(), Toast.LENGTH_LONG).show();
+                new Thread(() -> { try { Api.post("/client/ev", jo("k", "cv_attach")); } catch (Throwable ignored) { } }).start();
+                return;
+            } catch (Exception ignored) { /* بريد لا يدعم المرفقات ← الطريقة العادية */ }
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + to + "?subject=" + Uri.encode(subj) + "&body=" + Uri.encode(msg))));
+            Toast.makeText(this, cv == null ? "📎 لا تنسَ إرفاق سيرتك — ارفعها مرة من «سيرتي الذاتية» فتُرفق تلقائياً بعدها" : "📎 لا تنسَ إرفاق سيرتك الذاتية", Toast.LENGTH_LONG).show();
+        } catch (Exception ex) { Toast.makeText(this, "لا يوجد تطبيق بريد", Toast.LENGTH_SHORT).show(); }
+    }
+
     private void trackApply(Store.Job j, String method) {
         if (j == null || j.tender()) return;
         Sync.ev(jo("k", "apply", "id", j.id, "m", method));
@@ -1905,15 +1979,9 @@ public class MainActivity extends Activity {
             } else statusDialog(j.id, () -> app.setText(appBtnText(j.id)));
         });
         Button share = button(this, "↗ مشاركة", false);
-        share.setOnClickListener(v -> {
-            String body = j.title + (j.org.isEmpty() ? "" : "\n" + j.org) + "\n📍 " + Labels.names(Labels.GOVS, j.govs)
-                    + (j.deadline.isEmpty() ? "" : "\n⏳ آخر موعد: " + j.deadline)
-                    + (j.apply.isEmpty() ? "" : "\nللتقديم: " + j.apply.replace("mailto:", ""))
-                    + (j.url.startsWith("http") ? "\nالإعلان: " + j.url : "") + "\n\n🔗 " + Api.base() + "/j/" + j.id + "?c=share\n— عبر تطبيق وظيفتي\n🔔 فرص اختصاصك تصلك على تيليغرام مجاناً: t.me/wazifati_bot?start=share";
-            startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, body), "مشاركة الفرصة"));
-        });
+        share.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("مشاركة الفرصة")
+                .setItems(new String[]{"🖼 صورة جاهزة (واتساب، فيسبوك، الحالة)", "📝 نص ورابط"}, (dd, w) -> { if (w == 0) shareJobImage(j); else shareJobText(j); }).show());
         if (!guest()) { r2.addView(app, weight()); l.addView(r2, lpm(this, -1, -2, 0, 8)); }
-
         if (!guest()) {
             LinearLayout r3 = row(this);
             Button fix = button(this, "🏷 تصنيف خاطئ؟", false);
@@ -1980,7 +2048,8 @@ public class MainActivity extends Activity {
         now.setTextSize(16);
         now.setMinHeight(dp(this, 50));
         now.setOnClickListener(v -> {
-            if (!j.apply.isEmpty()) { trackApply(j, j.apply.startsWith("mailto:") ? "📧 إيميل" : "🔗 رابط التقديم"); openUrl(j.apply); }
+            if (j.apply.startsWith("mailto:")) { trackApply(j, "📧 إيميل"); sendApplyMail(j, j.apply.substring(7).split("\\?")[0], applyMessage(j)); }
+            else if (!j.apply.isEmpty()) { trackApply(j, "🔗 رابط التقديم"); openUrl(j.apply); }
             else if (qaView != null) sv.smoothScrollTo(0, Math.max(0, qaView.getTop() - dp(this, 8)));
             else sv.smoothScrollTo(0, Math.max(0, tc.getTop() - dp(this, 8)));
         });
@@ -3248,6 +3317,11 @@ public class MainActivity extends Activity {
         }
         long upd = Store.p(this).getLong("cv_updated", 0);
         c.addView(oneLine(text(this, "📎 " + Store.p(this).getString("cv_name", "") + " • آخر تحديث " + ago(upd), 12, MUTED, false)));
+        if (Store.cvFile(this) == null) {
+            Button re = button(this, "📎 أعد رفع الملف ليُرفق تلقائياً بإيميلات التقديم", false);
+            re.setOnClickListener(v -> pickCv());
+            c.addView(re, lpm(this, -1, -2, 4, 4));
+        } else c.addView(text(this, "✅ يُرفق تلقائياً عند التقديم بالإيميل", 12, GREEN, false));
 
         c.addView(text(this, "الاختصاصات المناسبة لك:", 14, TEXT, true));
         JSONArray specs = p.raw.optJSONArray("specs");
@@ -3347,6 +3421,7 @@ public class MainActivity extends Activity {
                 String text = CvText.extract(app, u, name);
                 r = Api.post("/cv", new JSONObject().put("text", text).put("name", name));
                 Store.applyCv(app, r);
+                Store.cvSave(app, u, name);
             } catch (Throwable e) { err = e.getMessage(); }
             final String fe = err;
             final JSONObject fr = r;

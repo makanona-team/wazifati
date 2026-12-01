@@ -219,10 +219,37 @@ public final class Store extends SQLiteOpenHelper {
         if (me.has("cv")) applyCv(c, me.optJSONObject("cv"));
     }
 
+    /** 4.0.7: نسخة من ملف السيرة على الهاتف لإرفاقها تلقائياً بإيميل التقديم. */
+    public static java.io.File cvFile(Context c) {
+        java.io.File[] fs = new java.io.File(c.getFilesDir(), "cv").listFiles();
+        return fs != null && fs.length > 0 ? fs[0] : null;
+    }
+
+    public static void cvClear(Context c) {
+        java.io.File[] fs = new java.io.File(c.getFilesDir(), "cv").listFiles();
+        if (fs != null) for (java.io.File f : fs) f.delete();
+    }
+
+    public static void cvSave(Context c, android.net.Uri u, String name) {
+        try {
+            String n = (name == null || name.trim().isEmpty() ? "CV.pdf" : name).replaceAll("[\\\\/:*?\"<>|]", "_");
+            java.io.File dir = new java.io.File(c.getFilesDir(), "cv");
+            dir.mkdirs();
+            java.io.File tmp = new java.io.File(dir, ".tmp");
+            try (java.io.InputStream in = c.getContentResolver().openInputStream(u); java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                if (in == null) return;
+                byte[] b = new byte[16384]; int k;
+                while ((k = in.read(b)) > 0) out.write(b, 0, k);
+            }
+            cvClear(c);
+            tmp.renameTo(new java.io.File(dir, n));
+        } catch (Exception ignored) { }
+    }
+
     /** السيرة الذاتية المحللة (من الخادم). */
     public static void applyCv(Context c, JSONObject cv) {
         SharedPreferences.Editor e = p(c).edit();
-        if (cv == null || cv.optJSONObject("profile") == null) e.remove("cv_profile").remove("cv_name").remove("cv_updated");
+        if (cv == null || cv.optJSONObject("profile") == null) { e.remove("cv_profile").remove("cv_name").remove("cv_updated"); cvClear(c); }
         else e.putString("cv_profile", cv.optJSONObject("profile").toString()).putString("cv_name", cv.optString("name")).putLong("cv_updated", cv.optLong("updated"));
         e.apply();
     }
