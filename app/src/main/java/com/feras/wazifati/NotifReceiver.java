@@ -11,7 +11,7 @@ import org.json.JSONObject;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/** 3.10.1: زر «👎 لا تناسبني» في إشعار الفرص: يخفيها من القائمة ويرسل أسباب الإشعار للإحصاءات. */
+/** 4.0.1: زر «👎 لا تناسبني» في إشعار الفرص: يخفيها من القائمة ويرسل أسباب الإشعار للإحصاءات. */
 public class NotifReceiver extends BroadcastReceiver {
     static final String NOPE = "com.feras.wazifati.NOPE";
 

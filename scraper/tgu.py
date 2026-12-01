@@ -421,7 +421,7 @@ async def archive_pairs(client, ctx, pairs, tag):
             did = getattr(getattr(m, "document", None), "id", None)
             if did:
                 p["docid"] = str(did)
-            # 3.10: النشر العام صار في مجموعة المكتبة (مهمة lib_group بالمواضيع)؛ هنا الأرشفة فقط
+            # 4.0: النشر العام صار في مجموعة المكتبة (مهمة lib_group بالمواضيع)؛ هنا الأرشفة فقط
             ctx.libmap[k] = f"a{a_id or 0}"
             known_keys(ctx).add(p["_key"])
             if p.get("docid"):   # 3.9: الملف نفسه بأسماء مختلفة (نفس معرّف تيليغرام) لا يُؤرشف مرتين
@@ -709,7 +709,7 @@ async def lib_tasks(client, ctx):
         return ms[0] if ms and ms[0] and getattr(ms[0], "media", None) else None
 
     try:
-        # 0) 3.10.2: مجموعة المكتبة أولاً (لها أولوية الحصة المحجوزة)
+        # 0) 4.0.2: مجموعة المكتبة أولاً (لها أولوية الحصة المحجوزة)
         if arch and ctx.left() > 90:
             await lib_group(client, ctx, arch, media_of)
         if getattr(ctx, "lib_deadline", None) and time.time() > ctx.lib_deadline:
@@ -820,7 +820,7 @@ async def lib_tasks(client, ctx):
 
 
 async def media_tasks(client, ctx):
-    """3.10.11: ملفات الإعلانات (PDF/صورة كملف) من القنوات العامة ← نرسلها للبوت ليحفظ معرّفها، ثم نحذفها من المحادثة."""
+    """4.0.11: ملفات الإعلانات (PDF/صورة كملف) من القنوات العامة ← نرسلها للبوت ليحفظ معرّفها، ثم نحذفها من المحادثة."""
     bot = (getattr(ctx, "libcfg", None) or {}).get("bot")
     if not bot or ctx.left() < 120:
         return
@@ -871,7 +871,7 @@ async def media_tasks(client, ctx):
 
 
 async def lib_group(client, ctx, arch, media_of):
-    """3.10: ينشر الملفات المجانية في مجموعة المكتبة، كل ملف في موضوع قسمه/اختصاصه (150 في الجولة)،
+    """4.0: ينشر الملفات المجانية في مجموعة المكتبة، كل ملف في موضوع قسمه/اختصاصه (150 في الجولة)،
     وينقل ما تغيّر موضوعه، ويحذف ما صار محمياً أو مخفياً."""
     try:
         t = ctx.api("/tg/libgroup")
@@ -1064,11 +1064,11 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
             pc.libcfg = api("/tg/libtodo?mode=cfg").get("cfg", {})
         except Exception:  # noqa
             pc.libcfg = {}
-        try:   # إحصائيات قناتنا (قناة عامة نملكها) — مرة كل ساعة (3.10.5)
+        try:   # إحصائيات قناتنا (قناة عامة نملكها) — مرة كل ساعة (4.0.5)
             if not (pc.libcfg or {}).get("views"):
                 raise StopIteration
             ch = await pcl.get_entity("wazifati_jobs")
-            since = datetime.now(timezone.utc) - timedelta(days=7)   # 3.10.6: منشورات آخر 7 أيام فقط
+            since = datetime.now(timezone.utc) - timedelta(days=7)   # 4.0.6: منشورات آخر 7 أيام فقط
             views = {str(m.id): (m.views or 0) async for m in pcl.iter_messages(ch, limit=150) if m.views and m.date and m.date > since}
             api("/tg/chanviews", {"views": views})
         except StopIteration:
@@ -1102,7 +1102,7 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
         for c, _ in accts:
             c.learn = []
         focus = bool((getattr(pc, "libcfg", None) or {}).get("focus"))
-        for s in ([] if focus else learn):   # 3.10.1: التركيز على بوتات المكتبات — قنوات التعلّم تنتظر
+        for s in ([] if focus else learn):   # 4.0.1: التركيز على بوتات المكتبات — قنوات التعلّم تنتظر
             owner(f"L{s['id']}", arch_ok)[0].learn.append(s)
         if focus:
             log("🎯 التركيز على بوتات المكتبات: سحب قنوات التعلّم والبحث التلقائي متوقفان مؤقتاً")
@@ -1147,7 +1147,7 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
 async def acct_loop(ctx, client, sources, primary):
     added = 0
     did_extra = False
-    # 3.10.1: مهام المكتبة أولاً بحصة محجوزة (5 دقائق) حتى لا يأكل الجلب والأرشفة وقتها
+    # 4.0.1: مهام المكتبة أولاً بحصة محجوزة (5 دقائق) حتى لا يأكل الجلب والأرشفة وقتها
     if primary and ctx.lib is not None and not ctx.dead and ctx.left() > 200:
         ctx.lib_deadline = time.time() + 300
         await lib_tasks(client, ctx)

@@ -1,0 +1,36 @@
+name: إعادة ترقيم الإصدارات (3.10 ← 4.0)
+
+# مرة واحدة: يعيد تسمية وسوم وإصدارات GitHub من v3.10.x إلى v4.0.x مع أسماء ملفات APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/renumber.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  renumber:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          R: ${{ github.repository }}
+        run: |
+          set -u
+          for v in 3.10 3.10.1 3.10.2 3.10.3 3.10.4; do
+            n="4.0${v#3.10}"
+            rel=$(gh api "repos/$R/releases/tags/v$v" --jq .id 2>/dev/null || true)
+            [ -z "$rel" ] && { echo "— v$v غير موجود (ربما أُعيد ترقيمه)"; continue; }
+            sha=$(gh api "repos/$R/git/ref/tags/v$v" --jq .object.sha)
+            typ=$(gh api "repos/$R/git/ref/tags/v$v" --jq .object.type)
+            [ "$typ" = tag ] && sha=$(gh api "repos/$R/git/tags/$sha" --jq .object.sha)
+            gh api -X POST "repos/$R/git/refs" -f ref="refs/tags/v$n" -f sha="$sha" >/dev/null 2>&1 || true
+            gh api -X PATCH "repos/$R/releases/$rel" -f tag_name="v$n" -f name="وظيفتي $n" --jq .tag_name
+            for aid in $(gh api "repos/$R/releases/$rel" --jq '.assets[] | select(.name|endswith(".apk")) | .id'); do
+              gh api -X PATCH "repos/$R/releases/assets/$aid" -f name="Wazifati-$n.apk" --jq .name
+            done
+            gh api -X DELETE "repos/$R/git/refs/tags/v$v" && echo "✓ v$v ← v$n"
+          done

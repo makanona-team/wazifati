@@ -57,7 +57,7 @@ def _api(path, data=None):
     return json.loads(t)
 
 
-# 3.10.6: تقارير المصادر تُجمع وتُرسل دفعة واحدة (كانت طلباً لكل مصدر ← مئات الطلبات في الجولة)
+# 4.0.6: تقارير المصادر تُجمع وتُرسل دفعة واحدة (كانت طلباً لكل مصدر ← مئات الطلبات في الجولة)
 _REP = []
 
 
@@ -118,13 +118,13 @@ def telegram(name):
     for blk in page.split('data-post="')[1:]:
         pid = blk.split('"', 1)[0]
         m = re.search(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', blk, re.S)
-        imgs = [html.unescape(u) for u in re.findall(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'\)", blk)][:4]   # 3.10.11: كل صور الألبوم
+        imgs = [html.unescape(u) for u in re.findall(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'\)", blk)][:4]   # 4.0.11: كل صور الألبوم
         image = imgs[0] if imgs else ""
         doc = re.search(r'tgme_widget_message_document_title[^>]*>(.*?)</div>', blk, re.S)
         dsz = re.search(r'tgme_widget_message_document_extra[^>]*>(.*?)</div>', blk, re.S)
         fname = to_text(doc.group(1)) if doc else ""
         imgdoc = None
-        if fname and re.search(r"\.(jpe?g|png|webp)\s*$", fname, re.I):   # 3.10.11: صورة مرسلة كملف (إعلان رسمي ممسوح)
+        if fname and re.search(r"\.(jpe?g|png|webp)\s*$", fname, re.I):   # 4.0.11: صورة مرسلة كملف (إعلان رسمي ممسوح)
             imgdoc = {"name": fname, "size": to_text(dsz.group(1)) if dsz else ""}
         if fname and not DOC_EXT.search(fname):
             fname = ""
@@ -250,7 +250,7 @@ def site(url):
     return posts, len(cands)
 
 
-# ---------- 3.10.10: قارئ job.sy (أرقام الإعلانات متسلسلة) ----------
+# ---------- 4.0.10: قارئ job.sy (أرقام الإعلانات متسلسلة) ----------
 JOBSY_LABELS = ["Job ID", "Job Title", "To work for", "Country", "City", "Field of Work", "Job Type", "Military service",
                 "Minimum Education Level", "Responsibilities", "Qualifications", "Specific Vacancy Requirements",
                 "Salary and Benefits", "About us", "Required employees number", "Posted On", "Expiry Date", "CV Language"]

@@ -359,7 +359,7 @@ public final class Sync {
         List<Store.Job> jobs = Store.get(c).byIds(queue);
         Store.Filter f = Store.Filter.of(c);
         Match.Profile prof = Store.bool(c, "cv_notify") ? Match.profile(c) : null;
-        int thr = Math.max(60, Store.intv(c, "cv_threshold"));   // 3.10.1: السيرة وحدها لا تكفي تحت 60%
+        int thr = Math.max(60, Store.intv(c, "cv_threshold"));   // 4.0.1: السيرة وحدها لا تكفي تحت 60%
         int gender = Store.intv(c, "gender_v");   // 1 ذكر • 2 أنثى • 3/0 غير محدد
         boolean train = Store.bool(c, "notify_training");
         Set<String> hidden = Store.set(c, "hidden");
@@ -426,7 +426,7 @@ public final class Sync {
         if (n > 6) style.setSummaryText("و" + (n - 6) + " غيرها");
         String title = digest ? "📋 ملخص اليوم: " + n + (n == 1 ? " فرصة تناسبك" : " فرص تناسبك") : (n == 1 ? "فرصة جديدة تناسبك" : n + " فرص جديدة تناسبك");
         style.setBigContentTitle(title);
-        // 3.10.1: زر «لا تناسبني» يخفي فرص هذا الإشعار ويرسل السبب للإحصاءات
+        // 4.0.1: زر «لا تناسبني» يخفي فرص هذا الإشعار ويرسل السبب للإحصاءات
         StringBuilder ids = new StringBuilder(), rs = new StringBuilder();
         for (Store.Job j : jobs) { if (ids.length() > 0) { ids.append(','); rs.append(','); } ids.append(j.id); rs.append(why == null || why.get(j.id) == null ? "" : why.get(j.id).replaceAll("[0-9%]", "")); }
         Intent nope = new Intent(c, NotifReceiver.class).setAction(NotifReceiver.NOPE).putExtra("ids", ids.toString()).putExtra("why", rs.toString());

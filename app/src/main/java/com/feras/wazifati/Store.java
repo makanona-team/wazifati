@@ -35,11 +35,11 @@ public final class Store extends SQLiteOpenHelper {
         // 3.9: ثقة المصدر (0..100)، شارة «موثوق»، وسوم (ph تواصل هاتفي فقط)، بلا مسمى واضح
         public int tr = 50, verified, untitled;
         public String flags = "";
-        public String media = "";   // 3.10.11: {imgs:[..], doc:{name,size,url,ready}}
+        public String media = "";   // 4.0.11: {imgs:[..], doc:{name,size,url,ready}}
         public boolean cancelled() { return hasFlag("cancel"); }
         public boolean phoneOnly() { return ("," + flags + ",").contains(",ph,"); }
         public boolean hasFlag(String f) { return ("," + flags + ",").contains("," + f + ","); }
-        /** 3.10.1: تدريب/ورشة/فعالية (ليست وظيفة) */
+        /** 4.0.1: تدريب/ورشة/فعالية (ليست وظيفة) */
         public boolean training() {
             if (("," + specs + ",").contains(",training,")) return true;
             return TRAIN.matcher(title == null ? "" : title).find();
@@ -333,7 +333,7 @@ public final class Store extends SQLiteOpenHelper {
         return l;
     }
 
-    /** 3.10.11: تحديث فرصة موجودة كاملةً (تعديل الأدمن، المرفقات، الإلغاء) مع الإبقاء على «مقروءة» */
+    /** 4.0.11: تحديث فرصة موجودة كاملةً (تعديل الأدمن، المرفقات، الإلغاء) مع الإبقاء على «مقروءة» */
     public void upsert(Job j) {
         ContentValues v = new ContentValues();
         v.put("t", j.title); v.put("o", j.org); v.put("s", j.specs); v.put("g", j.govs); v.put("c", j.sector); v.put("d", j.deadline);
@@ -423,7 +423,7 @@ public final class Store extends SQLiteOpenHelper {
             return part(govs, j.govs, "unknown", "all") && part(sectors, j.sector, "unknown", null);
         }
 
-        /** 3.10.1: المحافظة فقط (شرط أساسي للإشعارات) */
+        /** 4.0.1: المحافظة فقط (شرط أساسي للإشعارات) */
         public boolean matchGov(Job j) { return part(govs, j.govs, "unknown", "all"); }
         public boolean hasSpecs() { return !specs.isEmpty(); }
 

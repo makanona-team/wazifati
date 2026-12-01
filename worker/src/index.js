@@ -5,8 +5,8 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.10.11';
-// 3.10.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
+const VERSION = '4.0.12';
+// 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
 const DEFAULT_FLAGS = {
@@ -136,9 +136,9 @@ export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const stub = env.DB.get(env.DB.idFromName('main'));
-    // 3.10.6: قائمة الزوار (بلا تسجيل دخول) تُخزَّن دقيقتين خارج قاعدة البيانات — لا قراءات لكل زائر
+    // 4.0.6: قائمة الزوار (بلا تسجيل دخول) تُخزَّن دقيقتين خارج قاعدة البيانات — لا قراءات لكل زائر
     const u = new URL(req.url);
-    // 3.10.11: ملفات الإعلانات /m/<id> تُخزَّن يوماً في ذاكرة Cloudflare
+    // 4.0.11: ملفات الإعلانات /m/<id> تُخزَّن يوماً في ذاكرة Cloudflare
     if (req.method === 'GET' && /^\/m\/\d+$/.test(u.pathname) && typeof caches !== 'undefined') {
       const key = new Request(u.toString());
       try { const hit = await caches.default.match(key); if (hit) return hit; } catch (_) { /* */ }
@@ -160,7 +160,7 @@ export default {
     }
     return stub.fetch(req);
   },
-  // 3.10.7: منبّه Cloudflare كل 10 دقائق
+  // 4.0.7: منبّه Cloudflare كل 10 دقائق
   async scheduled(event, env, ctx) {
     const stub = env.DB.get(env.DB.idFromName('main'));
     ctx.waitUntil(stub.fetch('https://do/cron/tick', { method: 'POST', headers: { 'X-Key': env.INGEST_KEY || '', 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {}));
@@ -186,7 +186,7 @@ export class Db {
     this.sql = ctx.storage.sql;
     ctx.blockConcurrencyWhile(async () => ALS.run({ tag: 'boot', sub: 'boot' }, () => this.init()));
   }
-  /** 3.10.3: إنشاء الجداول والترحيلات مرة واحدة لكل تغيير في كودها (لا مع كل استيقاظ للخادم) */
+  /** 4.0.3: إنشاء الجداول والترحيلات مرة واحدة لكل تغيير في كودها (لا مع كل استيقاظ للخادم) */
   init() {
     const sig = Db._sig || (Db._sig = sigOf(this.init0.toString()));
     try { if ((this.one(`SELECT v FROM meta WHERE k='schema_sig'`) || {}).v === sig) return; } catch (_) { /* أول تشغيل */ }
@@ -241,10 +241,12 @@ export class Db {
     // قاموس الحلول (3.0.3): نمط يطابق الخطأ ← السبب والحل ورسالة للمستخدم
     this.run(`CREATE TABLE IF NOT EXISTS chan_posted (job_id INTEGER PRIMARY KEY, at INTEGER, msg_id INTEGER, skip INTEGER DEFAULT 0)`);
     this.run(`CREATE TABLE IF NOT EXISTS chan_review (job_id INTEGER PRIMARY KEY, state INTEGER DEFAULT 0, contact TEXT, at INTEGER, by TEXT)`);
-    // 3.10.9: النص الأصلي قبل التنظيف (لطلبات المراجعة والمناقصات فقط)
+    // 4.0.9: النص الأصلي قبل التنظيف (لطلبات المراجعة والمناقصات فقط)
     this.run(`CREATE TABLE IF NOT EXISTS job_raw (job_id INTEGER PRIMARY KEY, raw TEXT, at INTEGER)`);
     this.tryRun(`ALTER TABLE chan_review ADD COLUMN edited INTEGER DEFAULT 0`);
-    this.tryRun(`ALTER TABLE jobs ADD COLUMN media TEXT`);   // 3.10.11: {imgs:[..], doc:{name,size}, src, fid, kind, tries}
+    // 4.0.12: إعادة ترقيم 3.10.x ← 4.0.x (الحد الأدنى للإصدار إن كان مضبوطاً على 3.10.x)
+    this.tryRun(`UPDATE meta SET v='4.0'||substr(v,5) WHERE k='min_ver' AND v LIKE '3.10%'`);
+    this.tryRun(`ALTER TABLE jobs ADD COLUMN media TEXT`);   // 4.0.11: {imgs:[..], doc:{name,size}, src, fid, kind, tries}
     this.tryRun(`CREATE INDEX IF NOT EXISTS jobs_media_todo ON jobs(id) WHERE media IS NOT NULL AND media NOT LIKE '%"fid"%'`);
     this.tryRun(`ALTER TABLE sources ADD COLUMN okn INTEGER DEFAULT 0`);
     for (const col of ['hl INTEGER DEFAULT 0', 'ed INTEGER DEFAULT 0', 'views INTEGER DEFAULT 0', "kind TEXT DEFAULT 'job'", 'okey TEXT']) this.tryRun(`ALTER TABLE chan_posted ADD COLUMN ${col}`);
@@ -255,11 +257,11 @@ export class Db {
     this.tryRun(`CREATE INDEX IF NOT EXISTS bot_q_at ON bot_q(at)`);
     for (const col of ['rights TEXT', 'doctype TEXT', 'publisher TEXT', 'arch INTEGER', 'bot_fid TEXT', 'pub_req INTEGER DEFAULT 0', 'via TEXT', 'mod_why TEXT', 'docid TEXT',
       'section TEXT', 'sec TEXT', 'gmsg INTEGER', 'gtopic TEXT', 'nolib INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
-    // 3.10: أقسام بوتات المكتبات ومواضيع مجموعة المكتبة
+    // 4.0: أقسام بوتات المكتبات ومواضيع مجموعة المكتبة
     this.run(`CREATE TABLE IF NOT EXISTS lib_secs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, title TEXT, bot TEXT, n INTEGER DEFAULT 0, map TEXT, auto TEXT, asked INTEGER DEFAULT 0, created INTEGER)`);
     this.run(`CREATE TABLE IF NOT EXISTS lib_topics (key TEXT PRIMARY KEY, title TEXT, thread INTEGER, chat TEXT, idx_msg INTEGER, n INTEGER DEFAULT 0, dirty INTEGER DEFAULT 1, created INTEGER)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS chan_review_st ON chan_review(state, at)`);
-    this.tryRun(`CREATE INDEX IF NOT EXISTS chan_posted_msg ON chan_posted(msg_id)`);   // 3.10.5: تحديث المشاهدات كان يمسح الجدول لكل منشور
+    this.tryRun(`CREATE INDEX IF NOT EXISTS chan_posted_msg ON chan_posted(msg_id)`);   // 4.0.5: تحديث المشاهدات كان يمسح الجدول لكل منشور
     this.tryRun(`CREATE INDEX IF NOT EXISTS seen_at ON seen(at)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS job_keys_at ON job_keys(at)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_created ON learn(created)`);
@@ -469,7 +471,7 @@ export class Db {
   /** يسأله الجالب في بداية كل جولة: هل حان دوري؟ */
   rqGate(fast, ev) {
     const c = this.rqCfg(), f = this.fastIv(), now = Date.now();
-    // 3.10.7: آخر جولة فعلية (لكشف توقف جدولة GitHub) + مصدر تشغيلها
+    // 4.0.7: آخر جولة فعلية (لكشف توقف جدولة GitHub) + مصدر تشغيلها
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, fast ? 'rq_seen_f' : 'rq_seen_h', String(now));
     this.evAdd('run_' + (fast ? 'f' : 'h'), ev === 'schedule' ? 'gh' : ev === 'workflow_dispatch' ? 'disp' : ev || '?');
     // إشعار عند تغيّر الفترة التلقائية
@@ -486,7 +488,7 @@ export class Db {
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('fast_last',?)`, String(now));
     return json({ fast: true, scrape: true, iv: f.iv });
   }
-  /** 3.10.7: منبّه Cloudflare (Cron كل 10 دقائق): يشغّل جولات GitHub بنفسه لأن جدولة GitHub تتأخر أو تُهمل */
+  /** 4.0.7: منبّه Cloudflare (Cron كل 10 دقائق): يشغّل جولات GitHub بنفسه لأن جدولة GitHub تتأخر أو تُهمل */
   async cronTick() {
     const c = this.rqCfg(), now = Date.now(), M = 60e3;
     const g = k => +((this.one(`SELECT v FROM meta WHERE k=?`, k) || {}).v || 0);
@@ -523,7 +525,7 @@ export class Db {
   utcDay() { return new Date().toISOString().slice(0, 10); }
   /** القراءات الفعلية: الأكبر بين عدّادنا ورقم Cloudflare نفسه (إن وُجد مفتاح التحليلات) */
   readsEff() { const rd = this.readsToday(), cf = this._cf && this._cf.d === this.utcDay() ? this._cf.n : 0; return Math.max(rd.n, cf); }
-  /** 3.10.5: رقم Cloudflare الحقيقي عبر GraphQL كل 10 دقائق (يحتاج سرّين: CF_API_TOKEN بصلاحية Account Analytics Read، وCF_ACCOUNT_ID) */
+  /** 4.0.5: رقم Cloudflare الحقيقي عبر GraphQL كل 10 دقائق (يحتاج سرّين: CF_API_TOKEN بصلاحية Account Analytics Read، وCF_ACCOUNT_ID) */
   async cfReads(force) {
     if (!this.env.CF_API_TOKEN || !this.env.CF_ACCOUNT_ID) return null;
     if (!this._cf) { try { this._cf = JSON.parse((this.one(`SELECT v FROM meta WHERE k='cf_reads'`) || {}).v || 'null'); } catch (_) { /* */ } }
@@ -573,13 +575,13 @@ export class Db {
     const st0 = ALS.getStore(), prevTag = st0 && st0.tag; if (st0) st0.tag = 'meter';
     for (const [t, n] of Object.entries(m)) this.evAdd('rr', t, n);
     const sm = this._smap || {}; this._smap = null;
-    for (const [t, n] of Object.entries(sm)) if (n >= 50) this.evAdd('rs', t, n);   // 3.10.5: تفصيل حسب العملية
+    for (const [t, n] of Object.entries(sm)) if (n >= 50) this.evAdd('rs', t, n);   // 4.0.5: تفصيل حسب العملية
     const rd = this.readsToday(); rd.n += tot;
     this.ctx.waitUntil(this.cfReads().catch(() => {}));
     const LIM = 5e6, pct = Math.round(100 * this.readsEff() / LIM);
     const cfg = this.rqCfg();
     // تحذير عند 50% و75% و90%؛ والحماية التلقائية عند 80% حتى منتصف الليل UTC
-    // 3.10.6: صمّام تدريجي: 70% اقتصادي • 80% جلب ساعي فقط وقناة كل 30 دقيقة • 90% تجميد حتى 3:00 فجراً (لا يتوقف التطبيق والبوت أبداً)
+    // 4.0.6: صمّام تدريجي: 70% اقتصادي • 80% جلب ساعي فقط وقناة كل 30 دقيقة • 90% تجميد حتى 3:00 فجراً (لا يتوقف التطبيق والبوت أبداً)
     if (pct >= 90 && cfg.auto && !(cfg.freezeUntil > now)) {
       this.rqSet({ freezeUntil: this.utcResetIn() });
       this.ctx.waitUntil(this.notifyAdmins(`🧊 القراءات ${pct}% — جمّدتُ الجلب والقناة والمكتبة تلقائياً حتى 3:00 فجراً حتى لا يتوقف التطبيق والبوت.\nللإلغاء: 🛠 لوحة التحكم ← 🧯 القراءات ← «❄️ إلغاء التجميد»`));
@@ -613,7 +615,7 @@ export class Db {
         if (b.k === 'apply' && +b.id) { const M = { '🔗 رابط التقديم': 'link', '📧 إيميل': 'mail', '💬 واتساب': 'wa', '📞 اتصال': 'call', '📋 نموذج': 'form' }; this.evAdd('apply_click', M[b.m] || 'link'); this.jobEv(+b.id, 'apply'); }
         if (b.k === 'applied') this.evAdd('applied');
         if (b.k === 'lib') this.evAdd('lib_click', String(b.sec || '').slice(0, 30));
-        // 3.10.8: إحصاءات إشعارات التطبيق (أعداد فقط)
+        // 4.0.8: إحصاءات إشعارات التطبيق (أعداد فقط)
         if (b.k === 'notif') for (const x of ['sent', 'spec', 'cv', 'saved', 's_untitled', 's_train', 's_gender', 's_gov']) { const n = Math.min(500, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', x, n); }
         if (b.k === 'notif_nope') { this.evAdd('nt', 'nope_clicks'); for (const x of ['n', 'spec', 'cv', 'saved', 'gov']) { const n = Math.min(100, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', 'nope_' + x, n); } }
         if (b.k === 'gender') this.evAdd('gender', String(+b.v || 0));
@@ -749,7 +751,7 @@ export class Db {
         if (p === '/admin/disc/run') return json({ ok: true, mode: await this.discRequest() });
         if (p === '/admin/disc/keywords') { const k = (Array.isArray(b.keywords) ? b.keywords : String(b.keywords || '').split(/[\n،,]+/)).map(x => String(x).trim()).filter(x => x.length >= 3).slice(0, 60); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('disc_kw',?)`, JSON.stringify(k)); return json({ ok: true, keywords: this.discKw() }); }
         if (p === '/admin/channel/edit') return json(this.reviewEdit(b, me.email));
-        if (p === '/admin/sources/act') {   // 3.10.10: إلى المستودع / أبقِه / يومياً / أعِده (من التطبيق)
+        if (p === '/admin/sources/act') {   // 4.0.10: إلى المستودع / أبقِه / يومياً / أعِده (من التطبيق)
           const id = +b.id;
           if (b.act === 'repo') { const r = this.srcPerf([id])[0]; this.srcToRepo(id, r ? r.catName + (r.why ? ': ' + r.why : '') : 'يدوي'); }
           if (b.act === 'keep') this.run(`UPDATE sources SET keep_until=?, tier=NULL WHERE id=?`, Date.now() + 60 * DAY, id);
@@ -887,7 +889,7 @@ export class Db {
   async botMessage(m) {
     if (!m.from || m.from.is_bot || !m.chat || m.chat.type !== 'private') return;
     // 3.6: حساب القراءة يرسل ملفات المكتبة للبوت ← نحفظ file_id نسخةً احتياطية يرسلها البوت مباشرة
-    const jm = String(m.caption || '').match(/^jm:(\d+)$/);   // 3.10.11: مرفق إعلان أرسله حساب القراءة
+    const jm = String(m.caption || '').match(/^jm:(\d+)$/);   // 4.0.11: مرفق إعلان أرسله حساب القراءة
     if (jm && (m.document || m.photo)) {
       const rids = String((this.one(`SELECT v FROM meta WHERE k='reader_ids'`) || {}).v || '').split(',');
       if (rids.includes(String(m.from.id))) {
@@ -1041,7 +1043,7 @@ export class Db {
       await this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: String(q.message.text || '').slice(0, 3500) + `\n\n${lbl} (${ad.email.replace(/@.*/, '')})` });
       return ans(lbl);
     }
-    if ((mm = d.match(/^rw:(\d+)$/))) {   // 3.10.9: النص قبل التنظيف
+    if ((mm = d.match(/^rw:(\d+)$/))) {   // 4.0.9: النص قبل التنظيف
       const R = this.reviewRaw(+mm[1]);
       const t = R.raw ? `📄 النص الأصلي قبل التنظيف:\n\n${String(R.raw).slice(0, 2600)}\n\n✂️ ما حذفه التطبيق (${R.removed.length}):\n` + R.removed.map(x => `• ${x.line.slice(0, 120)}\n   ↳ ${x.why}`).join('\n') + `\n\nلإرجاع سطر محذوف استخدم «✏️ تعديل» في تطبيق الأدمن.` : 'لا يوجد نص أصلي محفوظ (لم يحذف التطبيق شيئاً منه).';
       await this.tgApi('sendMessage', { chat_id: chat, text: t.slice(0, 4000), disable_web_page_preview: true, ...(R.url ? { reply_markup: { inline_keyboard: [[{ text: '🔗 المنشور الأصلي', url: R.url }]] } } : {}) });
@@ -1181,7 +1183,7 @@ export class Db {
         (top.length ? 'الأكثر بحثاً:\n' + top.map((x, i) => `${i + 1}. ${x.v} — ${x.n}`).join('\n') : 'لا يوجد بحث بعد.') +
         (zero.length ? '\n\n❌ بحثوا ولم يجدوا شيئاً (فرص لمصادر جديدة):\n' + zero.map(x => `• ${x.v} — ${x.n}`).join('\n') : '');
       kb = [per('qs', days), [{ text: '🔄 تحديث', callback_data: v }], back];
-    } else if (k === 'tl') {   // 3.10.9: ما تعلّمه التطبيق من تعديلات الأدمن
+    } else if (k === 'tl') {   // 4.0.9: ما تعلّمه التطبيق من تعديلات الأدمن
       const parts = v.split(':');
       if (arg === 'k' && ad.owner) { const a = this.promoKeep().filter((_, i) => i !== +parts[2]); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_keep',?)`, JSON.stringify(a)); this._pk = null; }
       if (arg === 'o' && ad.owner) { const a = this.orgLearned().filter((_, i) => i !== +parts[2]); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('org_learn',?)`, JSON.stringify(a)); this._ol = null; }
@@ -1195,7 +1197,7 @@ export class Db {
         (orgs.length ? '🏢 آخر الجهات:\n' + orgs.slice(-8).map(o => '• ' + o).join('\n') + '\n\n' : '') + (keep.length ? '↩️ آخر الأسطر المحمية:\n' + keep.slice(-5).map(o => '• ' + o.slice(0, 60)).join('\n') + '\n\n' : '') +
         (srcs.length ? '✅ المصادر الموثوقة:\n' + srcs.map(r => `• ${String(r.name || r.value).slice(0, 30)} (${r.okn})`).join('\n') : '') + mediaLine + (ad.owner ? '\n\nلإلغاء شيء تعلّمه اضغط ✖ بجانبه:' : '');
       kb = [...(ad.owner ? [...orgs.slice(-6).map(o => [{ text: '✖ ' + o.slice(0, 30), callback_data: 'tl:o:' + orgs.indexOf(o) }]), ...keep.slice(-4).map(o => [{ text: '✖ ↩️ ' + o.slice(0, 28), callback_data: 'tl:k:' + keep.indexOf(o) }]), ...srcs.slice(0, 5).map(r => [{ text: '✖ ✅ ' + String(r.name || r.value).slice(0, 26), callback_data: 'tl:s:' + r.id }])] : []), [{ text: '🔄 تحديث', callback_data: 'tl' }, { text: '🔎 المراجعة', callback_data: 'r:0' }]];
-    } else if (k === 'nt') {   // 3.10.8: جودة إشعارات التطبيق
+    } else if (k === 'nt') {   // 4.0.8: جودة إشعارات التطبيق
       const m = Object.fromEntries(this.evBy('nt', days).map(x => [x.v, x.n]));
       const g = Object.fromEntries(this.evBy('gender', 3650).map(x => [x.v, x.n]));
       const sent = m.sent || 0, nope = m.nope_n || 0, pc = x => sent ? Math.round(100 * (x || 0) / sent) + '%' : '—';
@@ -1335,7 +1337,7 @@ export class Db {
         [{ text: '👥 مجموعة المكتبة', callback_data: 'lg' }, { text: `📁 أقسام المكتبة${this.secPending() ? ' (' + this.secPending() + ')' : ''}`, callback_data: 'ls' }],
         [{ text: `📂 ملفات بلا تصنيف (${this.miscCount()})`, callback_data: 'lu' }],
         [{ text: '🔎 ابحث عن ملفات', callback_data: 'lsq' }], [{ text: '♻️ استعادة المكتبة إلى قناة/مجموعة جديدة', callback_data: 'lr' }], [{ text: '🔄 تحديث', callback_data: 'lb' }], back];
-    } else if (k === 'ls') {   // 3.10: أقسام بوتات المكتبات ← اختصاص / مستقل / إخفاء
+    } else if (k === 'ls') {   // 4.0: أقسام بوتات المكتبات ← اختصاص / مستقل / إخفاء
       const parts = v.split(':');
       const specKb = (pre) => { const a = SPECS.map(sp => ({ text: String(LABELS.specs[sp.id] || sp.id).slice(0, 28), callback_data: `${pre}:${sp.id}` })); const rows = []; for (let i = 0; i < a.length; i += 2) rows.push(a.slice(i, i + 2)); return rows; };
       if (arg === 'm') {
@@ -1362,7 +1364,7 @@ export class Db {
       text = `📁 أقسام بوتات المكتبات — ${tot} قسماً\n⏳ بلا ربط: ${pend} (تُنشر كأقسام مستقلة حتى تربطها)\n🔗 مربوطة باختصاص: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE COALESCE(map,auto) NOT IN ('own','hide')`)} (منها تلقائي ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map IS NULL AND auto IS NOT NULL`)})\n📁 مستقلة: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map='own'`)} • 🗑 مخفية: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map='hide'`)}${arg === 'm' ? '\n\n✅ حُفظ — تنتقل ملفاته لموضوعها مع الجولة القادمة.' : ''}\n\nاضغط القسم لتغيير ربطه:`;
       const nav = []; if (page > 0) nav.push({ text: '➡ السابق', callback_data: `ls:p:${page - 1}` }); if (rows.length > 10) nav.push({ text: 'التالي ⬅', callback_data: `ls:p:${page + 1}` });
       kb = [...rows.slice(0, 10).map(r => [{ text: `${r.map || r.auto ? '🔗' : '⏳'} ${String(r.title).slice(0, 26)} (${r.n}) ← ${this.secMapLabel(r.map || r.auto || 'own').slice(0, 18)}`, callback_data: 'ls:e:' + r.id }]), ...(nav.length ? [nav] : []), [{ text: '📚 المكتبة', callback_data: 'lb' }]];
-    } else if (k === 'lu') {   // 3.10: ملفات «متفرقات» بلا قسم ولا اختصاص
+    } else if (k === 'lu') {   // 4.0: ملفات «متفرقات» بلا قسم ولا اختصاص
       const parts = v.split(':');
       if (arg === 'm' || arg === 'h') {
         const id = +parts[2];
@@ -1382,7 +1384,7 @@ export class Db {
         await this.tgApi('sendMessage', { chat_id: chat, text: `📘 ${String(r.title).slice(0, 200)}\n📡 ${r.provider || ''}\n${r.link || ''}`, disable_web_page_preview: true, reply_markup: { inline_keyboard: ik } });
       }
       return;
-    } else if (k === 'lg') {   // 3.10: مجموعة المكتبة
+    } else if (k === 'lg') {   // 4.0: مجموعة المكتبة
       if (arg === 'focus' && ad.owner) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_focus',?)`, this.libFocus() ? '0' : '1');
       if (arg === 'set') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lg_wait_' + chat, String(Date.now())); return this.botShow(chat, mid, '✍️ أرسل معرّف مجموعة المكتبة الجديدة (مثل @wazifati_library).\nيجب أن تكون عامة، والمواضيع مفعّلة، والبوت وحساب القراءة مشرفين فيها.\nبعدها يُعاد نشر كل الملفات فيها على دفعات تلقائياً.', [[{ text: 'إلغاء', callback_data: 'lg' }]]); }
       const g = this.libGroup();
@@ -1398,7 +1400,7 @@ export class Db {
       const fb = this.focusBots();
       text += `\n\n🎯 التركيز على بوتات المكتبات: ${this.libFocus() ? 'مفعّل — تُنشر ملفاتها أولاً، وسحب القنوات والبحث التلقائي متوقفان' : 'معطّل — كل المصادر تعمل'}` + (fb.length ? `\n🤖 ${[...new Set(this.q(`SELECT name, value FROM sources WHERE kind='tgbot' AND enabled=1`).map(r => r.name || r.value))].join(' • ')}` : '');
       kb = [...(ad.owner ? [[{ text: `🎯 التركيز: ${this.libFocus() ? 'مفعّل ← إيقاف' : 'معطّل ← تفعيل'}`, callback_data: 'lg:focus' }], [{ text: '🔁 تغيير المجموعة', callback_data: 'lg:set' }]] : []), [{ text: '🔄 تحديث', callback_data: 'lg' }, { text: '📚 المكتبة', callback_data: 'lb' }]];
-    } else if (k === 'sr') {   // 3.10: مستودع المصادر
+    } else if (k === 'sr') {   // 4.0: مستودع المصادر
       const parts = v.split(':'), id = +parts[2];
       let note = '';
       if (arg === 'a' && id) { const r = this.srcEval().list.find(x => x.id === id); this.srcToRepo(id, r ? this.srcCatName(r.cat) + ': ' + r.why : 'يدوي'); note = '🗄 نُقل إلى المستودع.'; }
@@ -1821,12 +1823,12 @@ export class Db {
     if (opts.force) { if (js.score <= -10) { this.markSeen(url); return 'notjob'; } }
     else if (js.verdict === 'reject' || (!c.isJob && !image)) { this.markSeen(url); return 'notjob'; }
     if (image && text.startsWith('📷')) c.title = '📷 إعلان وظيفة بصورة';
-    // 3.10.11: عنوان طلب عرض السعر حين يبدأ المنشور بالتحية
+    // 4.0.11: عنوان طلب عرض السعر حين يبدأ المنشور بالتحية
     if (tinfo && (/^(السلام عليكم|مرحبا|تحيه|تحية|نرجو|يرجى)/.test(String(c.title || '').trim()) || !c.title)) {
       const rq = text.match(/(عرض سعر|عروض اسعار|عروض أسعار|طلب عرض)[^\n]{0,25}?(لشراء|لتوريد|لتأمين|لتقديم|لتنفيذ)\s+([^\n،,.]{3,60})/);
       if (rq) c.title = `🧾 طلب عرض سعر: ${rq[2]} ${rq[3].trim()}`.slice(0, 120);
     }
-    // 3.10.11: «ينتهي التقديم خلال ثلاثة أيام من تاريخه» ← تاريخ المنشور + المدة
+    // 4.0.11: «ينتهي التقديم خلال ثلاثة أيام من تاريخه» ← تاريخ المنشور + المدة
     if (!c.deadline && tinfo) {
       const W = { 'يوم': 1, 'يومين': 2, 'ثلاث': 3, 'ثلاثه': 3, 'ثلاثة': 3, 'اربع': 4, 'اربعه': 4, 'أربعة': 4, 'خمس': 5, 'خمسه': 5, 'خمسة': 5, 'سبع': 7, 'سبعه': 7, 'سبعة': 7, 'عشر': 10, 'عشره': 10, 'عشرة': 10, 'اسبوع': 7, 'أسبوع': 7, 'اسبوعين': 14, 'أسبوعين': 14 };
       const dm = text.match(/خلال\s+(\d{1,2}|[\u0600-\u06FF]+)\s*(ايام|أيام|يوم|يوما|يوماً|اسبوع|أسبوع)?/);
@@ -1857,7 +1859,7 @@ export class Db {
       c.apply, text.slice(0, MAX_TEXT), opts.sharedBy || null, image || null, js.verdict === 'doubt' && !opts.force && !tinfo ? 1 : 0,
       tinfo ? 'tender' : 'job', tinfo ? tinfo.tcat : null, tinfo ? tinfo.bond : null, hid, mo.level, mo.why.join(' • ').slice(0, 300) || null, fl || null,
       opts.sid || null, nrm(`${c.title} ${c.org} ${text.slice(0, 1500)}`).slice(0, 2000), c.untitled ? 1 : 0);
-    // 3.10.11: المرفقات (كل صور الألبوم + الملفات) والإلغاءات
+    // 4.0.11: المرفقات (كل صور الألبوم + الملفات) والإلغاءات
     {
       const imgs = (post.images || []).filter(Boolean).slice(0, 4), docf = post.file || post.imgdoc;
       if (imgs.length > 1 || docf) {
@@ -1977,7 +1979,7 @@ export class Db {
       k1, url, f ? (post.open || url) : li.link, title, prov, li.lang, li.free, li.cert, dl, skills, text.slice(0, 1500), posted, now, prov,
       f ? (String(f.name).split('.').pop() || 'file').toLowerCase().slice(0, 8) : null, f ? String(f.size || '').slice(0, 20) : null, post.howto ? String(post.howto).slice(0, 200) : null, tg.specs, tg.hay);
     if (f && post.rights) this.run(`UPDATE learn SET rights=?, doctype=?, publisher=?, arch=? WHERE k1=?`, String(post.rights).slice(0, 5), String(post.doctype || '').slice(0, 10), String(post.publisher || '').slice(0, 40), +post.arch || null, k1);
-    // 3.10: قسم البوت الأصلي (مسار الضغطات) ← وسم + اختصاص + موضوع المكتبة
+    // 4.0: قسم البوت الأصلي (مسار الضغطات) ← وسم + اختصاص + موضوع المكتبة
     if (post.howto) { const sc = this.secOf(post.howto, prov); if (sc) { this.run(`UPDATE learn SET section=?, sec=? WHERE k1=?`, sc.path, sc.key, k1); const sm = this.secSpec(sc.key); if (sm) this.run(`UPDATE learn SET specs=? WHERE k1=?`, ',' + sm + ',', k1); } }
     // 3.9: المحتوى الديني لا يظهر إلا بموافقة الأدمن أو من مصدر ديني موثوق؛ والمحجوب لا يظهر
     const mo = moderate(text, { title }, { learn: 1, kw: this.modKw(), relok: this.srcRelok(post._sid) });
@@ -2000,7 +2002,7 @@ export class Db {
 
   ingest(b) {
     const out = { added: 0, dup: 0, seen: 0, notjob: 0, old: 0, expired: 0, short: 0, learn: 0 };
-    // 3.10.8: إعادة حساب علامات الجنس (f/m) لفرص آخر 30 يوماً مرة واحدة
+    // 4.0.8: إعادة حساب علامات الجنس (f/m) لفرص آخر 30 يوماً مرة واحدة
     if (!this._gfix && (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1') {
       this._gfix = 1;
       for (const r of this.q(`SELECT id, title, org, text, flags FROM jobs WHERE created > ? AND hidden IN (0,5)`, Date.now() - 30 * DAY)) {
@@ -2082,8 +2084,8 @@ export class Db {
     this.run(`DELETE FROM jobs WHERE created < ?`, Date.now() - KEEP_DAYS * DAY);
     this.run(`DELETE FROM learn WHERE created < ? AND ftype IS NULL`, Date.now() - 150 * DAY);
     this.run(`DELETE FROM ev WHERE day < ?`, this.dayDm(120));
-    this.run(`DELETE FROM job_raw WHERE at < ?`, Date.now() - 30 * DAY);   // 3.10.6: الإحصاءات الأقدم من 120 يوماً
-    this.run(`DELETE FROM chan_posted WHERE at < ?`, Date.now() - 60 * DAY);   // 3.10.3: كانت مع كل دفعة نشر
+    this.run(`DELETE FROM job_raw WHERE at < ?`, Date.now() - 30 * DAY);   // 4.0.6: الإحصاءات الأقدم من 120 يوماً
+    this.run(`DELETE FROM chan_posted WHERE at < ?`, Date.now() - 60 * DAY);   // 4.0.3: كانت مع كل دفعة نشر
     this.run(`DELETE FROM chan_review WHERE state IN (2,3) AND at < ?`, Date.now() - 60 * DAY);
     this.run(`DELETE FROM learn WHERE created < ? AND ftype IS NOT NULL`, Date.now() - 420 * DAY);
     this.run(`DELETE FROM seen WHERE at < ?`, Date.now() - 120 * DAY);
@@ -2207,7 +2209,7 @@ export class Db {
     return json({ ok: true });
   }
 
-  /** 3.10: مصادر الجولة: النشطة + «مرة يومياً» إن مرّ يوم + فحص شهري خفيف لما في المستودع */
+  /** 4.0: مصادر الجولة: النشطة + «مرة يومياً» إن مرّ يوم + فحص شهري خفيف لما في المستودع */
   sourcesForRun() {
     const now = Date.now();
     const rows = this.q(`SELECT * FROM sources WHERE enabled=1 AND pending=0 AND (tier IS NULL OR tier<>'daily' OR COALESCE(last_run,0) < ?) ORDER BY id`, now - 20 * 3600e3);
@@ -2552,7 +2554,7 @@ export class Db {
     const T = String(r.text || '');
     const m = T.match(/(?:تعلن|يعلن|أعلنت|اعلنت|تدعو|يدعو)\s+([^\n،,:]{4,70}?)\s+(?:عن|عزمها|رغبتها|الشركات|الراغبين|المتعهدين|الموردين)/);
     if (m) return m[1].trim();
-    // 3.10.9: الوسوم (#محافظة_درعا #الهيئة_العامة_للإمداد) وعبارات الجهات الرسمية
+    // 4.0.9: الوسوم (#محافظة_درعا #الهيئة_العامة_للإمداد) وعبارات الجهات الرسمية
     const ORGW = '(?:ال)?(?:محافظ[ةه]|وزار[ةه]|مديري[ةه]|الهيئ[ةه]|هيئ[ةه]|المؤسس[ةه]|مؤسس[ةه]|منظم[ةه]|بلدي[ةه]|مجلس|جمعي[ةه]|الشرك[ةه] العام[ةه]|شرك[ةه]|جامع[ةه]|مستشفى|الهلال الأحمر|برنامج|UN|UNDP|UNICEF|WFP|UNHCR|IOM|FAO|WHO)';
     const h = T.match(new RegExp('#(' + ORGW + '[_\\p{L}\\p{N}]{2,60})', 'u'));
     if (h) return h[1].replace(/_/g, ' ').trim();
@@ -2563,7 +2565,7 @@ export class Db {
     if (dom) return dom[1].toUpperCase() + ' (.sy)';
     return '';
   }
-  /** 3.10.9: جهات تعلّمها التطبيق من تصحيحات الأدمن */
+  /** 4.0.9: جهات تعلّمها التطبيق من تصحيحات الأدمن */
   orgLearned() { if (!this._ol) { try { this._ol = JSON.parse((this.one(`SELECT v FROM meta WHERE k='org_learn'`) || {}).v || '[]'); } catch (_) { this._ol = []; } } return this._ol; }
   /** مناقصة فارغة: بلا جهة ولا موعد ولا رقم ولا رابط ولا تواصل ← تُؤرشف تلقائياً بلا مراجعة */
   tenderEmpty(r) {
@@ -2613,9 +2615,9 @@ export class Db {
       const c = fr ? '⚠️ اشتباه احتيال: يطلب مالاً' + (this.chanContact(r.text) ? ' • ' + this.chanContact(r.text) : '') : this.chanContact(r.text);
       // 3.9: الإعلانات الموجّهة للإناث تمر بفلتر المحتوى قبل ذلك؛ الذكور وغير المحدد تُنشر مع وسيلة التواصل؛ المراجعة هنا لشبهة الاحتيال فقط
       if (!tender && r.untitled) { skip(r.id); continue; }
-      if (/(^|,)cancel(,|$)/.test(r.flags || '')) { skip(r.id); continue; }   // 3.10.11: مناقصة أُلغيت   // بلا مسمى واضح لا يُنشر في القناة
+      if (/(^|,)cancel(,|$)/.test(r.flags || '')) { skip(r.id); continue; }   // 4.0.11: مناقصة أُلغيت   // بلا مسمى واضح لا يُنشر في القناة
       let needs = tender ? !this.tenderFormal(r) : !!fr;
-      if (needs && tender && r.sid && this.srcTrusted(r.sid)) needs = false;   // 3.10.9: مصدر وافقت على 5 من مناقصاته دون تعديل
+      if (needs && tender && r.sid && this.srcTrusted(r.sid)) needs = false;   // 4.0.9: مصدر وافقت على 5 من مناقصاته دون تعديل
       if (needs && tender && rev[r.id] == null && this.tenderEmpty(r)) {   // مناقصة فارغة ← أرشيف تلقائي
         this.run(`INSERT OR IGNORE INTO chan_review(job_id,state,contact,at,by) VALUES(?,3,?,?,'تلقائي')`, r.id, '🗄 مناقصة فارغة (بلا جهة ولا موعد ولا رقم ولا رابط)', now);
         this.evAdd('tender_empty'); rev[r.id] = 3; continue;
@@ -2730,7 +2732,7 @@ export class Db {
     const tail = [];
     const site = this.srcSite(r);
     if (site) tail.push(`🌐 المصدر: ${esc(site)}`);
-    { const md = this.mediaLink(r); if (md) tail.push(md); }   // 3.10.11: صورة/ملف الإعلان الرسمي من خادمنا
+    { const md = this.mediaLink(r); if (md) tail.push(md); }   // 4.0.11: صورة/ملف الإعلان الرسمي من خادمنا
     tail.push(`📲 <a href="${SITE}/download?from=chp">حمّل تطبيق وظيفتي</a> — فرص حسب اختصاصك`);
     const tags = [...new Set([...lab(LABELS.govs, r.govs, ['unknown', 'all']).slice(0, 2).map(tag), ...specs.slice(0, 2).map(stag)])];
     if (tags.length) tail.push(tags.join(' '));
@@ -3081,7 +3083,7 @@ export class Db {
   async reviewTick() {
     const now = Date.now();
     // 3.9.8: أرشفة عناصر المراجعة التي لم تعد صالحة (فرصة نُشرت أو استُبعدت أو حُذفت أو أخفاها المستخدمون)
-    // 3.10.3: بحث لكل عنصر عبر المفتاح الأساسي (كان يمسح جدول الفرص كله كل ساعة)
+    // 4.0.3: بحث لكل عنصر عبر المفتاح الأساسي (كان يمسح جدول الفرص كله كل ساعة)
     this.run(`UPDATE chan_review SET state=3, at=?, by='تلقائي' WHERE state=0 AND (NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=chan_review.job_id AND j.hidden IN (0,5,6)) OR EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=chan_review.job_id))`, now);
     const { added } = this.chanCands();
     const pend = () => this.reviewCount(0);
@@ -3110,7 +3112,7 @@ export class Db {
 
   srcTrusted(sid) { return ((this.one(`SELECT okn FROM sources WHERE id=?`, +sid) || {}).okn || 0) >= 5; }
 
-  /** 3.10.9: تنظيف الترويج مع احترام الأسطر التي أرجعها الأدمن */
+  /** 4.0.9: تنظيف الترويج مع احترام الأسطر التي أرجعها الأدمن */
   promoKeep() { if (!this._pk) { try { this._pk = JSON.parse((this.one(`SELECT v FROM meta WHERE k='promo_keep'`) || {}).v || '[]'); } catch (_) { this._pk = []; } } return this._pk; }
   cleanKeep(text) {
     const keep = new Set(this.promoKeep()); if (!keep.size) return cleanPromo(text);
@@ -3176,7 +3178,7 @@ export class Db {
     if (state === 0 && j.hidden === 6) this.run(`UPDATE jobs SET hidden=5, updated=? WHERE id=?`, now, +id);
     if (j.sid && state === 1) this.evAdd('src_ok', String(j.sid));
     if (j.sid && state === 2) this.evAdd('src_rej', String(j.sid));
-    // 3.10.9: ثقة المصدر من موافقاتك: 5 موافقات متتالية دون تعديل ← مناقصاته لا تُعلَّق
+    // 4.0.9: ثقة المصدر من موافقاتك: 5 موافقات متتالية دون تعديل ← مناقصاته لا تُعلَّق
     const ed = (this.one(`SELECT edited FROM chan_review WHERE job_id=?`, +id) || {}).edited;
     if (j.sid && state === 1 && !ed) this.run(`UPDATE sources SET okn=COALESCE(okn,0)+1 WHERE id=?`, j.sid);
     if (j.sid && state === 2) this.run(`UPDATE sources SET okn=0 WHERE id=?`, j.sid);
@@ -3294,7 +3296,7 @@ export class Db {
     const pick = (sql, n, ...a) => this.q(sql + ` LIMIT ${n}`, ...a).map(r => ({ ...r, caption: this.libCaption(r) }));
     const msgOf = l => { const m = String(l || '').match(/\/(\d+)$/); return m ? +m[1] : 0; };
     const backfill = pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, link FROM learn INDEXED BY learn_bf WHERE ftype IS NOT NULL AND arch IS NULL AND link LIKE ?`, 120, libRe + '%').map(r => ({ ...r, libmsg: msgOf(r.link) }));
-    // 3.10: النشر الجديد يذهب لمجموعة المكتبة (libGroupTasks)؛ القناة القديمة لا تستقبل جديداً
+    // 4.0: النشر الجديد يذهب لمجموعة المكتبة (libGroupTasks)؛ القناة القديمة لا تستقبل جديداً
     const grp = !!this.libGroup();
     const publish = heavy && !grp ? pick(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, arch FROM learn WHERE rights='free' AND arch>0 AND (link NOT LIKE ? OR link IS NULL) AND hidden=0`, 40, libRe + '%') : [];
     const unpublish = heavy ? this.q(`SELECT id, link FROM learn WHERE (rights<>'free' OR hidden IN (5,6)) AND link LIKE ? AND arch>0 LIMIT 100`, libRe + '%').map(r => ({ id: r.id, libmsg: msgOf(r.link) })) : [];
@@ -3349,7 +3351,7 @@ export class Db {
     const sp = s.specs === 'all' ? null : String(s.specs || '').split(',').filter(Boolean);
     let rows = this.q(`SELECT id, title, specs, doctype, lang, fsize, link, bot_fid, sec FROM learn WHERE rights='free' AND hidden=0 AND nolib=0 AND (bot_fid IS NOT NULL OR gmsg>0 OR link LIKE ?) ORDER BY id DESC LIMIT 600`, `https://t.me/${this.libCfg().lib}/%`)
       .filter(r => (!sp || sp.some(x => String(r.specs || '').includes(',' + x + ','))) && !(r.sec && this.secMapOf(r.sec) === 'hide'));
-    // 3.10: الأقسام الموجودة في نتائج المشترك (للتصفية)
+    // 4.0: الأقسام الموجودة في نتائج المشترك (للتصفية)
     const cnt = {}; for (const r of rows) if (r.sec) cnt[r.sec] = (cnt[r.sec] || 0) + 1;
     const secs = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, n]) => ({ ...(this.one(`SELECT id, title FROM lib_secs WHERE key=?`, k) || {}), n })).filter(x => x.id);
     const total = rows.length;
@@ -3486,7 +3488,7 @@ export class Db {
   }
 
   /** بحث فوري: يشغّل عملية GitHub إن وُجد GH_TOKEN، وإلا يُسجَّل الطلب لجولة حساب القراءة التالية */
-  // ===== 3.10: أقسام بوتات المكتبات =====
+  // ===== 4.0: أقسام بوتات المكتبات =====
   /** «افتح البوت ← اضغط: الحماية ← إدارة الحالة ← الصفحة 2» → {path:'الحماية ← إدارة الحالة', key, top} */
   secOf(howto, bot) {
     const m = String(howto || '').match(/اضغط:\s*(.+)$/);
@@ -3550,7 +3552,7 @@ export class Db {
     const t = (this.one(`SELECT title FROM lib_secs WHERE key=?`, key.slice(2)) || {}).title || key.slice(2);
     return ('📁 ' + t).slice(0, 128);
   }
-  /** 3.10.1: التركيز على ملفات بوتات المكتبات أولاً (القنوات والبحث التلقائي متوقفان) */
+  /** 4.0.1: التركيز على ملفات بوتات المكتبات أولاً (القنوات والبحث التلقائي متوقفان) */
   libFocus() { return (this.one(`SELECT v FROM meta WHERE k='lib_focus'`) || {}).v !== '0'; }
   focusBots() { return this.q(`SELECT name, value FROM sources WHERE kind='tgbot' AND enabled=1`).flatMap(r => [r.name, r.value]).filter(Boolean); }
   libGroup() { return (this.one(`SELECT v FROM meta WHERE k='lib_group'`) || {}).v || 'wazifati_library'; }
@@ -3662,7 +3664,7 @@ export class Db {
     }
   }
 
-  // ===== 3.10: مستودع المصادر =====
+  // ===== 4.0: مستودع المصادر =====
   srcEval() {
     const by = k => Object.fromEntries(this.evBy(k, 30).map(x => [x.v, x.n]));
     const ad = by('src_added'), du = by('src_dup'), nj = by('src_notjob'), bl = by('src_blocked'), rj = by('src_rej'), fl = by('src_flag'), sh = by('src_short'), le = by('src_learn'), pr = by('probe_added');
@@ -3694,7 +3696,7 @@ export class Db {
     }
     return { list: out, dataDays };
   }
-  /** 3.10.10: المصادر الصامتة (لا منشور خلال 14 يوماً) ← المستودع تلقائياً، مرة يومياً */
+  /** 4.0.10: المصادر الصامتة (لا منشور خلال 14 يوماً) ← المستودع تلقائياً، مرة يومياً */
   srcAutoZero(force) {
     const day = this.dayDm(0);
     if (!force && (this.one(`SELECT v FROM meta WHERE k='src_zero_day'`) || {}).v === day) return [];
@@ -3768,14 +3770,14 @@ export class Db {
     const ck = `${what}|${page}|${per}|${nrm(String(q || '')).trim()}`;
     this._sc = this._sc || new Map();
     const hit = this._sc.get(ck);
-    if (hit && Date.now() - hit.at < 600e3) return hit.v;   // 3.10.6: 10 دقائق
+    if (hit && Date.now() - hit.at < 600e3) return hit.v;   // 4.0.6: 10 دقائق
     const v = this.searchFind0(q, what, page, per);
     if (this._sc.size > 300) this._sc.clear();
     this._sc.set(ck, { at: Date.now(), v });
     return v;
   }
   searchFind0(q, what, page, per = 5) {
-    if (nrm(String(q || '')).replace(/\s+/g, '').length < 3) return { total: 0, rows: [] };   // 3.10.6: 3 أحرف على الأقل
+    if (nrm(String(q || '')).replace(/\s+/g, '').length < 3) return { total: 0, rows: [] };   // 4.0.6: 3 أحرف على الأقل
     const words = nrm(String(q || '')).split(/\s+/).filter(w => w.length >= 2).slice(0, 5);
     if (!words.length) return { total: 0, rows: [] };
     const like = words.map(() => ` AND hay LIKE ?`).join(''), args = words.map(w => `%${w}%`);
@@ -4373,7 +4375,7 @@ export class Db {
       this.run(`DELETE FROM bot_q WHERE tg_id=? AND job_id=?`, x.tg_id, x.job_id);
       n++;
     }
-    const left = this.one(`SELECT 1 x FROM bot_q LIMIT 1`) ? 1 : 0;   // 3.10.3: «هل بقي شيء؟» بصف واحد بدل عدّ الطابور كله
+    const left = this.one(`SELECT 1 x FROM bot_q LIMIT 1`) ? 1 : 0;   // 4.0.3: «هل بقي شيء؟» بصف واحد بدل عدّ الطابور كله
     return { n, left };
   }
 

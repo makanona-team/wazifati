@@ -134,7 +134,7 @@ public class MainActivity extends Activity {
         if (setup && !guest() && Store.intv(this, "gender_v") == 0) ui.postDelayed(this::askGenderOnce, 1500);
     }
 
-    /** 3.10.1: سؤال الجنس مرة واحدة (لاستبعاد الإعلانات الموجّهة للجنس الآخر من الإشعارات فقط) */
+    /** 4.0.1: سؤال الجنس مرة واحدة (لاستبعاد الإعلانات الموجّهة للجنس الآخر من الإشعارات فقط) */
     private void askGenderOnce() {
         if (isFinishing() || Store.intv(this, "gender_v") != 0) return;
         new AlertDialog.Builder(this).setTitle("👤 سؤال سريع")
@@ -2060,7 +2060,7 @@ public class MainActivity extends Activity {
     private int learnMode = 0;            // 0 دورات جديدة، 1 دليل المهارات
     private Set<String> learnOnly = null; // مهارات وظيفة محددة (من تفاصيل الوظيفة)
     private boolean learnFiles = true;
-    private String learnSec = "";   // 3.10: تصفية حسب قسم البوت الأصلي
+    private String learnSec = "";   // 4.0: تصفية حسب قسم البوت الأصلي
     private boolean learnFree = true, learnLangAr = true, learnLangEn = true;
     private String learnQuery = "";
     private LinearLayout learnList;
@@ -2254,7 +2254,7 @@ public class MainActivity extends Activity {
             learnList.addView(bs);
         }
         String today = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
-        // 3.10: شريط الأقسام (أكثر 8 أقسام في النتائج) — تصفية بضغطة
+        // 4.0: شريط الأقسام (أكثر 8 أقسام في النتائج) — تصفية بضغطة
         java.util.LinkedHashMap<String, Integer> secs = new java.util.LinkedHashMap<>();
         for (int i = 0; i < learnItems.length(); i++) { JSONObject it = learnItems.optJSONObject(i); String sc = it == null ? "" : it.optString("sc"); if (!sc.isEmpty()) secs.put(sc, (secs.containsKey(sc) ? secs.get(sc) : 0) + 1); }
         if (secs.size() > 1 || !learnSec.isEmpty()) {
@@ -3520,7 +3520,7 @@ public class MainActivity extends Activity {
             Button dsc = button(this, "📡 القنوات المكتشفة والبحث عن قنوات جديدة", true);
             dsc.setOnClickListener(v -> adminDisc(0));
             l.addView(dsc, lpm(this, -1, -2, 0, 8));
-            // 3.10.10: بحث في المصادر (الاسم/الرابط/المعرّف) + بطاقة الأداء
+            // 4.0.10: بحث في المصادر (الاسم/الرابط/المعرّف) + بطاقة الأداء
             android.widget.EditText sq = new android.widget.EditText(this);
             sq.setHint("🔎 ابحث عن مصدر بالاسم أو الرابط…");
             sq.setSingleLine(true);
@@ -3550,7 +3550,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 3.10.10: بطاقة أداء مصدر (اضغط مطولاً على أي مصدر) */
+    /** 4.0.10: بطاقة أداء مصدر (اضغط مطولاً على أي مصدر) */
     private void sourcePerf(long id) {
         get("/admin/sources/perf?id=" + id, r -> {
             boolean repo = r.optInt("repo") == 1;
@@ -4059,7 +4059,7 @@ public class MainActivity extends Activity {
     }
 
     // صورة الإعلان (منشورات تيليغرام بالصورة)
-    /** 3.10.11: صور الإعلان (حتى 4) + ملف الإعلان الرسمي من خادمنا */
+    /** 4.0.11: صور الإعلان (حتى 4) + ملف الإعلان الرسمي من خادمنا */
     private void addMedia(LinearLayout l, String image, String media) {
         JSONObject md = null;
         try { if (media != null && !media.isEmpty()) md = new JSONObject(media); } catch (Exception ignored) { }
@@ -4389,7 +4389,7 @@ public class MainActivity extends Activity {
                     full.setTextIsSelectable(true);
                     rw.addView(full, lpm(this, -1, -2, 4, 0));
                     addMedia(rw, str(o, "im"), str(o, "md"));
-                    // 3.10.9: المنشور الأصلي + النص قبل التنظيف + التعديل قبل الموافقة
+                    // 4.0.9: المنشور الأصلي + النص قبل التنظيف + التعديل قبل الموافقة
                     if (o.optInt("edited") == 1) rw.addView(text(this, "✏️ عُدّلت", 12, GREEN, true));
                     LinearLayout tools = row(this);
                     final String ourl = str(o, "url");
@@ -4738,7 +4738,7 @@ public class MainActivity extends Activity {
         return j;
     }
 
-    /** 3.10.9: النص الأصلي وما حذفه التنظيف؛ تحديد أسطر لإرجاعها (ويتعلّم التطبيق ألا يحذفها) */
+    /** 4.0.9: النص الأصلي وما حذفه التنظيف؛ تحديد أسطر لإرجاعها (ويتعلّم التطبيق ألا يحذفها) */
     private void reviewRawDialog(long id, TextView full) {
         get("/admin/channel/raw?id=" + id, r -> {
             JSONArray rm = r.optJSONArray("removed");
@@ -4775,7 +4775,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 3.10.9: تعديل المسمى والجهة والاختصاص والمحافظة والنص قبل الموافقة — والتطبيق يتعلّم منه */
+    /** 4.0.9: تعديل المسمى والجهة والاختصاص والمحافظة والنص قبل الموافقة — والتطبيق يتعلّم منه */
     private void reviewEditDialog(JSONObject o, TextView titleV, TextView full) {
         final long id = o.optLong("id");
         LinearLayout box = new LinearLayout(this);
