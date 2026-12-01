@@ -198,6 +198,14 @@ function cleanLine(s) {
 // 3.9.1: عنوان «المسمى الوظيفي» في سطر والقيمة في السطر التالي (مثل منشورات وظّفني)
 const TITLE_LABEL_ALONE = /^(?:المسمي الوظيفي|المسمي|الشاغر الوظيفي|الشاغر|الوظيفه الشاغره|اسم الوظيفه|عنوان الوظيفه|المنصب|المركز الوظيفي|job title|position title|position|vacancy|title)\s*[:：\-–—]?$/i;
 
+// 4.0.18: عنوان ثنائي اللغة «المسمى الوظيفي | Position:» ← كل جزء عنوان حقل
+function labelAlone(line) {
+  const parts = String(line || '').split(/[|/\\]|(?<=[\u0600-\u06FF])\s+(?=[A-Za-z])|(?<=[A-Za-z])\s+(?=[\u0600-\u06FF])/).map(x => norm(cleanLine(x || ''))).filter(Boolean);
+  return parts.length > 0 && parts.every(x => TITLE_LABEL_ALONE.test(x));
+}
+
+export function isLabelTitle(t) { return labelAlone(t) || TITLE_LABEL_ALONE.test(norm(cleanLine(t))); }
+
 export function findTitle(text) {
   const raw = String(text);
   const n = norm(raw);
@@ -205,7 +213,7 @@ export function findTitle(text) {
   if (m) { const t = pickRaw(raw, n, m.index + m[0].indexOf(m[1]), m[1].length); if (!/^[#\d\s\-]+$/.test(t)) return t; }
   const lines = raw.split('\n');
   for (let i = 0; i < Math.min(lines.length, 10); i++) {
-    if (TITLE_LABEL_ALONE.test(norm(cleanLine(lines[i])))) {
+    if (TITLE_LABEL_ALONE.test(norm(cleanLine(lines[i]))) || labelAlone(lines[i])) {
       for (const nx of lines.slice(i + 1, i + 4)) { const c = cleanLine(nx); if (c.length >= 3 && !/^[#\d\s\-]+$/.test(c)) return shortTitle(c); }
     }
   }
@@ -213,7 +221,7 @@ export function findTitle(text) {
     const c = cleanLine(ln);
     if (c.length < 4 || c.length > 120) continue;
     if (/^[#\d\s\-–.]+$/.test(c)) continue;   // رقم تسلسلي للقناة (مثل 4295 في وظّفني)
-    if (TITLE_LABEL_ALONE.test(norm(c))) continue;
+    if (TITLE_LABEL_ALONE.test(norm(c)) || labelAlone(ln)) continue;
     if (/^https?:/i.test(c)) continue;
     const cn = norm(c);
     if (GENERIC_LINE.test(cn) && c.length < 45 && !SPECS.some(s => s.re.test(cn))) continue;
@@ -529,6 +537,8 @@ const APPLY_LINE = /(تقديم|التقديم|للتقديم|قدم|سيره|ا
 // 3.9.10: روابط الترويج: تيليغرام، مجموعات وقنوات واتساب، صفحات التواصل (فيسبوك، إنستغرام، تويتر/X، تيك توك، يوتيوب)
 // (رابط wa.me/رقم يبقى لأنه وسيلة تقديم)
 const TG_LINK = /(?:https?:\/\/)?(?:www\.|m\.)?(?:t\.me|telegram\.me|telegram\.dog|chat\.whatsapp\.com|whatsapp\.com\/channel|facebook\.com|fb\.com|fb\.me|fb\.watch|instagram\.com|instagr\.am|twitter\.com|x\.com|tiktok\.com|youtube\.com|youtu\.be|threads\.net|snapchat\.com)(?:\/[^\s]*)?|(?<![\w.\/])@[A-Za-z][\w]{3,}(?![\w.]*@)(?!\.\w)/gi;
+const FOLLOW_LINE = /(^|[^\p{L}])(تابع|تابعي|تابعنا|تابعونا|تابعوا|follow)(\s|$)[^\n]{0,60}(تلغرام|تليغرام|تيليغرام|تيليجرام|تلجرام|telegram|واتساب|واتس|وتساب|whatsapp|فيسبوك|فيس|facebook|انستغرام|انستا|instagram|تويتر|يوتيوب|تيك توك|لينكد|linkedin|قناه|منصه|صفحه|مجموعه|حساب)/iu;
+const SITE_LINE = /(منصه|صفحه|قناه|مجموعه|شبكه|موقع)\s+[^\n]{1,30}\s+(للوظايف|للتوظيف|لفرص العمل|للفرص)[^\n]{0,40}(تلغرام|تليغرام|تيليجرام|telegram|واتساب|واتس|whatsapp|فيسبوك|facebook|👇|$)/iu;
 export function cleanPromo(text) {
   const lines = String(text || '').split('\n');
   const out = [];
@@ -560,6 +570,12 @@ export function cleanPromo(text) {
     const nextTg = TG_LINK.test(next); TG_LINK.lastIndex = 0;
     if (PROMO_LINE.test(n) && (nextTg || /[:：]\s*$/.test(ln.trim())) && !APPLY_LINE.test(n)) continue;
     if (/(يرجي مشاركه|شاركوا المنشور|ليعم النفع|نحاول دايما التحقق|نشر فرص عمل|ننشر فرص|لنشر اعلاناتكم|لنشر اعلانك)/.test(n)) continue;
+    // 4.0.18: «تابع منصة آدم للوظائف على تيليجرام 👇» وأمثالها (المفرد والمؤنث، ومنصة/صفحة/قناة … للوظائف)
+    if (!/\d{6,}|https?:|wa\.me|@\S+\.\w/.test(ln.replace(/\s+/g, '')) && !APPLY_LINE.test(n.replace(/واتس(اب)?|whatsapp/gi, '')) && (FOLLOW_LINE.test(n) || SITE_LINE.test(n))) continue;
+    // سطر دعوة ينتهي بـ👇 وكان بعده رابط قناة حُذف أو لا شيء بعده
+    if (/[👇👈⬇️]\s*$/u.test(ln.trim()) && !APPLY_LINE.test(n) && (nextTg || !lines.slice(i + 1).some(x => x.trim()))) continue;
+    // سطر هاشتاغات فقط
+    if (/^\s*(#[^\s#]+\s*){2,}$/u.test(ln)) continue;
     out.push(ln);
   }
   return dropSocialTail(out).join('\n').replace(/\n{3,}/g, '\n\n').trim() + (tail ? '' : '');

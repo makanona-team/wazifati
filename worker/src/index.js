@@ -1,11 +1,11 @@
 // خادم «وظيفتي» على Cloudflare Workers + Durable Object (قاعدة SQLite مجانية).
 // الدخول بحساب Google فقط. أدوار: admin / user.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys } from './classify.js';
+import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys, findTitle, isLabelTitle } from './classify.js';
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.17';
+const VERSION = '4.0.18';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -2047,13 +2047,15 @@ export class Db {
       }
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('gender_fix','1')`);
     }
-    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '3') {   // 3.9.7: تنظيف ترويج القنوات من فرص آخر 30 يوماً
+    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '4') {   // 4.0.18: «تابع منصة … للوظائف 👇»، الهاشتاغات، وعناوين «المسمى الوظيفي | Position»
       this._pfix = true;
-      for (const r of this.q(`SELECT id, text FROM jobs WHERE created > ?`, Date.now() - 30 * DAY)) {
-        const t = cleanPromo(r.text || '');
-        if (t && t !== r.text) this.run(`UPDATE jobs SET text=?, hay=NULL, updated=? WHERE id=?`, t, Date.now(), r.id);   // updated ← يُعدَّل منشور القناة أيضاً
+      for (const r of this.q(`SELECT id, title, text FROM jobs WHERE created > ?`, Date.now() - 30 * DAY)) {
+        const t = this.cleanKeep(r.text || '');
+        let ti = r.title;
+        if (isLabelTitle(r.title || '')) { const f = findTitle(t || r.text || ''); if (f && !isLabelTitle(f)) ti = f; }
+        if ((t && t !== r.text) || ti !== r.title) this.run(`UPDATE jobs SET text=?, title=?, hay=NULL, updated=? WHERE id=?`, t || r.text, ti, Date.now(), r.id);   // updated ← يُعدَّل منشور القناة أيضاً
       }
-      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','3')`);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','4')`);
     }
     if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '2') {   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
       this._mfix = true;
