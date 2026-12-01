@@ -160,7 +160,7 @@ public final class Sync {
         j.text = o.optString("x"); j.shared = o.optInt("sh"); j.seen = seen ? 1 : 0;
         j.image = o.optString("im"); j.doubt = o.optInt("dt");
         j.kind = o.optString("k", "job"); j.tcat = o.optString("tc"); j.bond = o.optString("bd");
-        j.tr = o.optInt("tr", 50); j.verified = o.optInt("v"); j.flags = o.optString("fl"); j.untitled = o.optInt("ut");
+        j.tr = o.optInt("tr", 50); j.verified = o.optInt("v"); j.flags = o.optString("fl"); j.untitled = o.optInt("ut"); j.media = o.optString("md");
         return j;
     }
 
@@ -187,7 +187,7 @@ public final class Sync {
             long id = o.optLong("id");
             if (o.optInt("h") == 1) { Store.get(c).delete(id); continue; }
             // 3.9: فرصة أُظهرت بعد مراجعة الأدمن ← تُضاف كاملة
-            if (o.has("j")) { ArrayList<Store.Job> nl = new ArrayList<>(); nl.add(parseJob(o.getJSONObject("j"), false)); Store.get(c).insert(nl); }
+            if (o.has("j")) Store.get(c).upsert(parseJob(o.getJSONObject("j"), false));
             if (!o.optString("t").isEmpty()) Store.get(c).updateTitle(id, o.optString("t"), o.optString("o"));
             if (!o.isNull("s")) Store.get(c).updateClass(id, o.optString("s"), o.optString("g"), o.optString("c"));
             Store.get(c).updateDoubt(id, o.optInt("dt"));
@@ -369,7 +369,7 @@ public final class Sync {
         List<Search.Query> sq = savedQueries(c);
         for (Store.Job j : jobs) {
             if (Store.expired(j) || (j.doubt == 1 && Store.bool(c, "hide_doubt")) || hidden.contains(String.valueOf(j.id))) continue;
-            if (j.untitled == 1) { skip[0]++; continue; }                       // لا إشعار لإعلان بلا مسمى
+            if (j.untitled == 1 || j.cancelled()) { skip[0]++; continue; }                       // لا إشعار لإعلان بلا مسمى
             if (j.training() && !train) { skip[1]++; continue; }                 // التدريبات بمفتاح مستقل
             if ((gender == 1 && j.hasFlag("f")) || (gender == 2 && j.hasFlag("m"))) { skip[2]++; continue; }
             if (!f.matchGov(j)) { skip[3]++; continue; }                         // المحافظة شرط أساسي

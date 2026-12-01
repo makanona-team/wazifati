@@ -118,20 +118,25 @@ def telegram(name):
     for blk in page.split('data-post="')[1:]:
         pid = blk.split('"', 1)[0]
         m = re.search(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', blk, re.S)
-        ph = re.search(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'\)", blk)
-        image = html.unescape(ph.group(1)) if ph else ""
+        imgs = [html.unescape(u) for u in re.findall(r"tgme_widget_message_photo_wrap[^>]*background-image:url\('([^']+)'\)", blk)][:4]   # 3.10.11: كل صور الألبوم
+        image = imgs[0] if imgs else ""
         doc = re.search(r'tgme_widget_message_document_title[^>]*>(.*?)</div>', blk, re.S)
         dsz = re.search(r'tgme_widget_message_document_extra[^>]*>(.*?)</div>', blk, re.S)
         fname = to_text(doc.group(1)) if doc else ""
+        imgdoc = None
+        if fname and re.search(r"\.(jpe?g|png|webp)\s*$", fname, re.I):   # 3.10.11: صورة مرسلة كملف (إعلان رسمي ممسوح)
+            imgdoc = {"name": fname, "size": to_text(dsz.group(1)) if dsz else ""}
         if fname and not DOC_EXT.search(fname):
             fname = ""
-        if not m and not image and not fname:
+        if not m and not image and not fname and not imgdoc:
             continue
         inner = m.group(1) if m else ""
         text = to_text(inner) or fname
         dt = re.search(r'<time datetime="([^"]+)"', blk)
         ts = int(datetime.fromisoformat(dt.group(1)).timestamp() * 1000) if dt else int(time.time() * 1000)
-        p = {"url": f"https://t.me/{pid}", "text": text, "date": ts, "links": links_of(inner), "image": image}
+        p = {"url": f"https://t.me/{pid}", "text": text, "date": ts, "links": links_of(inner), "image": image, "images": imgs}
+        if imgdoc:
+            p["imgdoc"] = imgdoc
         if fname:
             p["file"] = {"name": fname, "size": to_text(dsz.group(1)) if dsz else ""}
             p["open"] = p["url"]

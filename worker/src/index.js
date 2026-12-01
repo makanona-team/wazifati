@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.10.10';
+const VERSION = '3.10.11';
 // 3.10.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -138,6 +138,14 @@ export default {
     const stub = env.DB.get(env.DB.idFromName('main'));
     // 3.10.6: قائمة الزوار (بلا تسجيل دخول) تُخزَّن دقيقتين خارج قاعدة البيانات — لا قراءات لكل زائر
     const u = new URL(req.url);
+    // 3.10.11: ملفات الإعلانات /m/<id> تُخزَّن يوماً في ذاكرة Cloudflare
+    if (req.method === 'GET' && /^\/m\/\d+$/.test(u.pathname) && typeof caches !== 'undefined') {
+      const key = new Request(u.toString());
+      try { const hit = await caches.default.match(key); if (hit) return hit; } catch (_) { /* */ }
+      const res = await stub.fetch(req);
+      if (res.status === 200) { try { await caches.default.put(key, res.clone()); } catch (_) { /* */ } }
+      return res;
+    }
     if (req.method === 'GET' && u.pathname === '/jobs' && !u.searchParams.get('id') && !req.headers.get('Authorization') && req.headers.get('X-App-Ver') && typeof caches !== 'undefined') {
       const key = new Request('https://cache.wazifati/jobs?' + u.searchParams.toString());
       try { const hit = await caches.default.match(key); if (hit) return hit; } catch (_) { /* */ }
@@ -236,6 +244,8 @@ export class Db {
     // 3.10.9: النص الأصلي قبل التنظيف (لطلبات المراجعة والمناقصات فقط)
     this.run(`CREATE TABLE IF NOT EXISTS job_raw (job_id INTEGER PRIMARY KEY, raw TEXT, at INTEGER)`);
     this.tryRun(`ALTER TABLE chan_review ADD COLUMN edited INTEGER DEFAULT 0`);
+    this.tryRun(`ALTER TABLE jobs ADD COLUMN media TEXT`);   // 3.10.11: {imgs:[..], doc:{name,size}, src, fid, kind, tries}
+    this.tryRun(`CREATE INDEX IF NOT EXISTS jobs_media_todo ON jobs(id) WHERE media IS NOT NULL AND media NOT LIKE '%"fid"%'`);
     this.tryRun(`ALTER TABLE sources ADD COLUMN okn INTEGER DEFAULT 0`);
     for (const col of ['hl INTEGER DEFAULT 0', 'ed INTEGER DEFAULT 0', 'views INTEGER DEFAULT 0', "kind TEXT DEFAULT 'job'", 'okey TEXT']) this.tryRun(`ALTER TABLE chan_posted ADD COLUMN ${col}`);
     this.run(`CREATE TABLE IF NOT EXISTS chan_msgs (msg_id INTEGER PRIMARY KEY, at INTEGER, kind TEXT)`);
@@ -607,9 +617,11 @@ export class Db {
         if (b.k === 'notif') for (const x of ['sent', 'spec', 'cv', 'saved', 's_untitled', 's_train', 's_gender', 's_gov']) { const n = Math.min(500, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', x, n); }
         if (b.k === 'notif_nope') { this.evAdd('nt', 'nope_clicks'); for (const x of ['n', 'spec', 'cv', 'saved', 'gov']) { const n = Math.min(100, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', 'nope_' + x, n); } }
         if (b.k === 'gender') this.evAdd('gender', String(+b.v || 0));
+        if (b.k === 'media') this.evAdd('media_app');
         return json({ ok: true });
       }
       if (req.method === 'POST' && p === '/client/ping') return this.clientPing(req, b);
+      { const mm2 = p.match(/^\/m\/(\d+)$/); if (req.method === 'GET' && mm2) return await this.mediaServe(+mm2[1], url.searchParams.get('i')); }
       if (req.method === 'POST' && p === '/auth') return await this.auth(b);
       if (req.method === 'POST' && p === '/tg/login/start') return await this.tgLoginStart(url);
       if (req.method === 'POST' && p === '/tg/login/poll') return this.tgLoginPoll(b);
@@ -636,6 +648,8 @@ export class Db {
         if (p === '/tg/libsearch') return b && b.results ? this.libSearchDone(b) : this.libSearchCfg(+url.searchParams.get('n') || 1);
         if (p === '/tg/libtodo') return this.libTodo(url.searchParams.get('mode') || '');
         if (p === '/tg/libdone') return this.libDone(b);
+        if (p === '/tg/mediatodo') return json({ items: this.mediaTodo() });
+        if (p === '/tg/mediadone') { this.mediaFail(b.fail || []); return json({ ok: true }); }
         if (p === '/tg/libgroup') return b && (b.posted || b.dropped || b.topics || b.hidden != null) ? this.libGroupDone(b) : json(await this.libGroupTasks());
         if (p === '/tg/librestore') {
           const rs = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
@@ -873,6 +887,19 @@ export class Db {
   async botMessage(m) {
     if (!m.from || m.from.is_bot || !m.chat || m.chat.type !== 'private') return;
     // 3.6: حساب القراءة يرسل ملفات المكتبة للبوت ← نحفظ file_id نسخةً احتياطية يرسلها البوت مباشرة
+    const jm = String(m.caption || '').match(/^jm:(\d+)$/);   // 3.10.11: مرفق إعلان أرسله حساب القراءة
+    if (jm && (m.document || m.photo)) {
+      const rids = String((this.one(`SELECT v FROM meta WHERE k='reader_ids'`) || {}).v || '').split(',');
+      if (rids.includes(String(m.from.id))) {
+        const r = this.one(`SELECT media FROM jobs WHERE id=?`, +jm[1]);
+        let md = {}; try { md = JSON.parse((r && r.media) || '{}'); } catch (_) { /* */ }
+        md.fid = m.document ? m.document.file_id : m.photo[m.photo.length - 1].file_id; md.kind = m.document ? 'doc' : 'photo';
+        if (m.document && md.doc && !md.doc.name) md.doc.name = m.document.file_name || '';
+        this.run(`UPDATE jobs SET media=?, updated=?, unhid=CASE WHEN hidden=0 THEN ? ELSE unhid END WHERE id=?`, JSON.stringify(md), Date.now(), Date.now(), +jm[1]);
+        this.evAdd('media_ok');
+      }
+      return;
+    }
     const lm = String(m.caption || '').match(/^lib:(\d+)$/);
     if (lm && (m.document || m.video || m.audio)) {
       const rids = String((this.one(`SELECT v FROM meta WHERE k='reader_ids'`) || {}).v || '').split(',');
@@ -1162,9 +1189,11 @@ export class Db {
       const keep = this.promoKeep(), orgs = this.orgLearned(), srcs = this.q(`SELECT id, name, value, okn FROM sources WHERE okn>=5 ORDER BY okn DESC LIMIT 15`);
       let sl = 0; try { sl = Object.keys(JSON.parse((this.one(`SELECT v FROM meta WHERE k='spec_learn'`) || {}).v || '{}')).length; } catch (_) { /* */ }
       const ev = Object.fromEntries(this.evBy('rev_edit', 30).map(x => [x.v, x.n]));
+      const mE = k2 => this.evSum(k2, 30), mn = Object.fromEntries(this.evBy('media_new', 30).map(x => [x.v, x.n])), tc = Object.fromEntries(this.evBy('tender_cancel', 30).map(x => [x.v, x.n]));
+      const mediaLine = `\n\n📎 المرفقات (30 يوماً): ملفات ${mn.doc || 0} • صور كملفات ${mn.img || 0} • جُلب ${mE('media_ok')} • فشل ${mE('media_fail')} • فُتح ${mE('media_open')}\n🧾 طلبات عروض أسعار: ${mE('rfq')}\n❌ تنويهات إلغاء: ${(tc.linked || 0) + (tc.alone || 0)} (رُبط منها بالأصلية ${tc.linked || 0})`;
       text = `🧠 ماذا تعلّم التطبيق من تعديلاتك\n\n↩️ أسطر لا تُحذف بعد الآن: ${keep.length}\n🏢 جهات معروفة: ${orgs.length}\n🏷 كلمات اختصاص متعلَّمة: ${sl}\n✅ مصادر موثوقة (5 موافقات دون تعديل): ${srcs.length}\n🗄 مناقصات فارغة أُرشفت تلقائياً (30 يوماً): ${this.evSum('tender_empty', 30)}\n\n✏️ تعديلاتك (30 يوماً): مسمى ${ev.title || 0} • جهة ${ev.org || 0} • نص ${ev.text || 0} • اختصاص ${ev.specs || 0} • محافظة ${ev.govs || 0}\n\n` +
         (orgs.length ? '🏢 آخر الجهات:\n' + orgs.slice(-8).map(o => '• ' + o).join('\n') + '\n\n' : '') + (keep.length ? '↩️ آخر الأسطر المحمية:\n' + keep.slice(-5).map(o => '• ' + o.slice(0, 60)).join('\n') + '\n\n' : '') +
-        (srcs.length ? '✅ المصادر الموثوقة:\n' + srcs.map(r => `• ${String(r.name || r.value).slice(0, 30)} (${r.okn})`).join('\n') : '') + (ad.owner ? '\n\nلإلغاء شيء تعلّمه اضغط ✖ بجانبه:' : '');
+        (srcs.length ? '✅ المصادر الموثوقة:\n' + srcs.map(r => `• ${String(r.name || r.value).slice(0, 30)} (${r.okn})`).join('\n') : '') + mediaLine + (ad.owner ? '\n\nلإلغاء شيء تعلّمه اضغط ✖ بجانبه:' : '');
       kb = [...(ad.owner ? [...orgs.slice(-6).map(o => [{ text: '✖ ' + o.slice(0, 30), callback_data: 'tl:o:' + orgs.indexOf(o) }]), ...keep.slice(-4).map(o => [{ text: '✖ ↩️ ' + o.slice(0, 28), callback_data: 'tl:k:' + keep.indexOf(o) }]), ...srcs.slice(0, 5).map(r => [{ text: '✖ ✅ ' + String(r.name || r.value).slice(0, 26), callback_data: 'tl:s:' + r.id }])] : []), [{ text: '🔄 تحديث', callback_data: 'tl' }, { text: '🔎 المراجعة', callback_data: 'r:0' }]];
     } else if (k === 'nt') {   // 3.10.8: جودة إشعارات التطبيق
       const m = Object.fromEntries(this.evBy('nt', days).map(x => [x.v, x.n]));
@@ -1527,11 +1556,54 @@ export class Db {
     return link ? { u: link, src: '📣 قناة وظيفتي' } : { u, src: r.src };
   }
 
+  /** وصف المرفقات للتطبيق: الصور وملف الإعلان (يُفتح من خادمنا /m/<id>) */
+  mediaPub(r) {
+    if (!r.media) return '';
+    try { const m = JSON.parse(r.media); return JSON.stringify({ imgs: m.imgs || [], doc: m.doc ? { ...m.doc, ready: m.fid ? 1 : 0, url: `${SITE}/m/${r.id}` } : null }); } catch (_) { return ''; }
+  }
+  /** يقدّم مرفق الإعلان: صورة الألبوم (تحويل) أو الملف المحفوظ عند البوت */
+  async mediaServe(id, i) {
+    const r = this.one(`SELECT image, media, hidden FROM jobs WHERE id=?`, +id);
+    if (!r || r.hidden >= 2) return new Response('not found', { status: 404 });
+    let m = {}; try { m = JSON.parse(r.media || '{}'); } catch (_) { /* */ }
+    if (i != null && i !== '' && (m.imgs || [])[+i]) return Response.redirect(m.imgs[+i], 302);
+    if (m.fid) {
+      const g = await this.tgApi('getFile', { file_id: m.fid });
+      if (g.ok && g.result && g.result.file_path) {
+        const f = await fetch(`https://api.telegram.org/file/bot${this.env.TG_BOT_TOKEN}/${g.result.file_path}`);
+        if (f.ok) {
+          this.evAdd('media_open');
+          const name = (m.doc && m.doc.name) || g.result.file_path.split('/').pop();
+          const ext = (name.split('.').pop() || '').toLowerCase();
+          const ct = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }[ext] || f.headers.get('content-type') || 'application/octet-stream';
+          return new Response(f.body, { headers: { 'Content-Type': ct, 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(name)}`, 'Cache-Control': 'public, max-age=86400' } });
+        }
+      }
+    }
+    const img = (m.imgs || [])[0] || r.image;
+    if (img) return Response.redirect(img, 302);
+    return new Response('⏳ الملف قيد التجهيز — أعد المحاولة بعد قليل', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+  }
+  /** مهام حساب القراءة: ملفات الإعلانات التي لم تُجلب بعد */
+  mediaTodo() {
+    const out = [];
+    for (const r of this.q(`SELECT id, media FROM jobs INDEXED BY jobs_media_todo WHERE media IS NOT NULL AND media NOT LIKE '%"fid"%' ORDER BY id DESC LIMIT 60`)) {
+      let m = {}; try { m = JSON.parse(r.media); } catch (_) { continue; }
+      if (!m.doc || !m.src || (m.tries || 0) >= 3) continue;
+      out.push({ id: r.id, src: m.src });
+      if (out.length >= 15) break;
+    }
+    return out;
+  }
+  mediaFail(ids) {
+    for (const id of ids || []) { const r = this.one(`SELECT media FROM jobs WHERE id=?`, +id); if (!r) continue; try { const m = JSON.parse(r.media || '{}'); m.tries = (m.tries || 0) + 1; this.run(`UPDATE jobs SET media=? WHERE id=?`, JSON.stringify(m), +id); } catch (_) { /* */ } }
+    if ((ids || []).length) this.evAdd('media_fail', '', ids.length);
+  }
   jobRow(r) {
     return {
       id: r.id, t: r.title, o: r.org, s: r.specs, g: r.govs, c: r.sector, d: r.deadline,
       p: r.posted, src: this.pubInfo(r).src, n: (r.srcs || '').split('\n').filter(Boolean).length, u: this.pubUrl(r), a: r.apply, x: r.text, sh: r.shared_by ? 1 : 0,
-      im: r.image || '', dt: r.doubt ? 1 : 0, k: r.kind || 'job', tc: r.tcat || '', bd: r.bond || '',
+      im: r.image || '', md: this.mediaPub(r), dt: r.doubt ? 1 : 0, k: r.kind || 'job', tc: r.tcat || '', bd: r.bond || '',
       ...this.trustOf(r), fl: r.flags || '', ut: r.untitled ? 1 : 0,
     };
   }
@@ -1749,6 +1821,17 @@ export class Db {
     if (opts.force) { if (js.score <= -10) { this.markSeen(url); return 'notjob'; } }
     else if (js.verdict === 'reject' || (!c.isJob && !image)) { this.markSeen(url); return 'notjob'; }
     if (image && text.startsWith('📷')) c.title = '📷 إعلان وظيفة بصورة';
+    // 3.10.11: عنوان طلب عرض السعر حين يبدأ المنشور بالتحية
+    if (tinfo && (/^(السلام عليكم|مرحبا|تحيه|تحية|نرجو|يرجى)/.test(String(c.title || '').trim()) || !c.title)) {
+      const rq = text.match(/(عرض سعر|عروض اسعار|عروض أسعار|طلب عرض)[^\n]{0,25}?(لشراء|لتوريد|لتأمين|لتقديم|لتنفيذ)\s+([^\n،,.]{3,60})/);
+      if (rq) c.title = `🧾 طلب عرض سعر: ${rq[2]} ${rq[3].trim()}`.slice(0, 120);
+    }
+    // 3.10.11: «ينتهي التقديم خلال ثلاثة أيام من تاريخه» ← تاريخ المنشور + المدة
+    if (!c.deadline && tinfo) {
+      const W = { 'يوم': 1, 'يومين': 2, 'ثلاث': 3, 'ثلاثه': 3, 'ثلاثة': 3, 'اربع': 4, 'اربعه': 4, 'أربعة': 4, 'خمس': 5, 'خمسه': 5, 'خمسة': 5, 'سبع': 7, 'سبعه': 7, 'سبعة': 7, 'عشر': 10, 'عشره': 10, 'عشرة': 10, 'اسبوع': 7, 'أسبوع': 7, 'اسبوعين': 14, 'أسبوعين': 14 };
+      const dm = text.match(/خلال\s+(\d{1,2}|[\u0600-\u06FF]+)\s*(ايام|أيام|يوم|يوما|يوماً|اسبوع|أسبوع)?/);
+      if (dm) { const k = /^\d+$/.test(dm[1]) ? +dm[1] : (W[dm[1]] || 0) * (/اسبوع|أسبوع/.test(dm[2] || '') && /^\D/.test(dm[1]) && !W[dm[1]] ? 7 : 1); if (k > 0 && k <= 60) c.deadline = new Date(posted + k * DAY + 3 * 3600e3).toISOString().slice(0, 10); }
+    }
     if (c.deadline && Date.parse(c.deadline) < now - 2 * DAY) { this.markSeen(url); return 'expired'; }
     const { k1, k2 } = dupKeys(c, text);
     const src = String(post.srcName || post.src || '').slice(0, 60);
@@ -1774,6 +1857,26 @@ export class Db {
       c.apply, text.slice(0, MAX_TEXT), opts.sharedBy || null, image || null, js.verdict === 'doubt' && !opts.force && !tinfo ? 1 : 0,
       tinfo ? 'tender' : 'job', tinfo ? tinfo.tcat : null, tinfo ? tinfo.bond : null, hid, mo.level, mo.why.join(' • ').slice(0, 300) || null, fl || null,
       opts.sid || null, nrm(`${c.title} ${c.org} ${text.slice(0, 1500)}`).slice(0, 2000), c.untitled ? 1 : 0);
+    // 3.10.11: المرفقات (كل صور الألبوم + الملفات) والإلغاءات
+    {
+      const imgs = (post.images || []).filter(Boolean).slice(0, 4), docf = post.file || post.imgdoc;
+      if (imgs.length > 1 || docf) {
+        const jm = (this.one(`SELECT id FROM jobs WHERE k1=? ORDER BY id DESC`, k1) || {}).id;
+        if (jm) this.run(`UPDATE jobs SET media=? WHERE id=?`, JSON.stringify({ imgs, ...(docf ? { doc: { name: String(docf.name || '').slice(0, 120), size: String(docf.size || '').slice(0, 20) } } : {}), src: /^https:\/\/t\.me\//.test(url) ? url : '' }), jm);
+        if (docf) this.evAdd('media_new', post.imgdoc ? 'img' : 'doc');
+      }
+      if (tinfo && /(عرض سعر|عروض اسعار|عروض أسعار|طلب عرض|rfq)/i.test(text)) this.evAdd('rfq');
+      if (tinfo && /(الغاء|إلغاء)\s*(اجراءات|إجراءات)?\s*(الاعلان|الإعلان|المناقص)|تم\s*(الغاء|إلغاء)|ينوه\s*(الى|إلى)\s*(الغاء|إلغاء)/.test(text)) {
+        const jn = (this.one(`SELECT id FROM jobs WHERE k1=? ORDER BY id DESC`, k1) || {}).id;
+        const nums = [...new Set((text.match(/رقم\s*\/?\s*(\d{3,})/g) || []).map(x => x.replace(/\D/g, '')))].slice(0, 3);
+        let n = 0;
+        for (const nu of nums) for (const o of this.q(`SELECT id, flags FROM jobs WHERE kind='tender' AND created>? AND id<>? AND text LIKE ? LIMIT 3`, now - 90 * DAY, jn || 0, `%${nu}%`)) {
+          if (!/(^|,)cancel(,|$)/.test(o.flags || '')) { this.run(`UPDATE jobs SET flags=?, updated=?, unhid=? WHERE id=?`, [o.flags, 'cancel'].filter(Boolean).join(','), now, now, o.id); n++; }
+        }
+        if (jn) this.run(`UPDATE jobs SET flags=TRIM(COALESCE(flags,'')||',cxn',','), title=CASE WHEN title LIKE '❌%' THEN title ELSE '❌ '||title END WHERE id=?`, jn);
+        this.evAdd('tender_cancel', n ? 'linked' : 'alone');
+      }
+    }
     if (raw0 !== text && (hid === 5 || tinfo)) { const jr = (this.one(`SELECT id FROM jobs WHERE k1=? ORDER BY id DESC`, k1) || {}).id; if (jr) this.run(`INSERT OR REPLACE INTO job_raw(job_id,raw,at) VALUES(?,?,?)`, jr, raw0.slice(0, 6000), now); }
     if (xk.length) { const jid0 = (this.one(`SELECT id FROM jobs WHERE k1=? ORDER BY id DESC`, k1) || {}).id; if (jid0) for (const k of xk) this.run(`INSERT OR IGNORE INTO job_keys(k,job_id,at) VALUES(?,?,?)`, k, jid0, now); }
     if (hid) {
@@ -2445,17 +2548,19 @@ export class Db {
   /** جهة المناقصة: من التصنيف، أو من صيغة «تعلن/يعلن <الجهة> عن…» */
   tenderOrg(r) {
     const o = this.cleanText(this.unNorm(r.text, r.org)).trim();
-    if (o) return o;
+    if (o && !/(الكاين|الكائن|المذكور|المعني|المختص)/.test(o)) return o;
     const T = String(r.text || '');
     const m = T.match(/(?:تعلن|يعلن|أعلنت|اعلنت|تدعو|يدعو)\s+([^\n،,:]{4,70}?)\s+(?:عن|عزمها|رغبتها|الشركات|الراغبين|المتعهدين|الموردين)/);
     if (m) return m[1].trim();
     // 3.10.9: الوسوم (#محافظة_درعا #الهيئة_العامة_للإمداد) وعبارات الجهات الرسمية
-    const ORGW = '(?:محافظ[ةه]|وزار[ةه]|مديري[ةه]|الهيئ[ةه]|هيئ[ةه]|المؤسس[ةه]|مؤسس[ةه]|منظم[ةه]|بلدي[ةه]|مجلس|جمعي[ةه]|الشرك[ةه] العام[ةه]|شرك[ةه]|جامع[ةه]|مستشفى|الهلال الأحمر|برنامج|UN|UNDP|UNICEF|WFP|UNHCR|IOM|FAO|WHO)';
+    const ORGW = '(?:ال)?(?:محافظ[ةه]|وزار[ةه]|مديري[ةه]|الهيئ[ةه]|هيئ[ةه]|المؤسس[ةه]|مؤسس[ةه]|منظم[ةه]|بلدي[ةه]|مجلس|جمعي[ةه]|الشرك[ةه] العام[ةه]|شرك[ةه]|جامع[ةه]|مستشفى|الهلال الأحمر|برنامج|UN|UNDP|UNICEF|WFP|UNHCR|IOM|FAO|WHO)';
     const h = T.match(new RegExp('#(' + ORGW + '[_\\p{L}\\p{N}]{2,60})', 'u'));
     if (h) return h[1].replace(/_/g, ' ').trim();
     const w = T.match(new RegExp('(?:^|[\\s|:،(])(' + ORGW + '\\s+[^\\n،,:|]{3,50})', 'u'));
-    if (w) return w[1].trim();
+    if (w && !/(الكاين|الكائن|المذكور|المعني|المختص|ذاتها|نفسها)/.test(w[1])) return w[1].trim();
     for (const o of this.orgLearned()) if (o && nrm(T).includes(o)) return o;
+    const dom = T.match(/https?:\/\/(?:www\.)?([a-z0-9-]+)\.(?:gov\.sy|org\.sy|edu\.sy|com\.sy|sy)\b/i);   // موقع سوري رسمي
+    if (dom) return dom[1].toUpperCase() + ' (.sy)';
     return '';
   }
   /** 3.10.9: جهات تعلّمها التطبيق من تصحيحات الأدمن */
@@ -2470,7 +2575,7 @@ export class Db {
     const org = this.tenderOrg(r);
     if (org.length < 3) return false;
     const T = String(r.text || '');
-    return !!(r.bond || r.deadline || /(الظرف المختوم|بالظرف|السرع[ةه] الكلي[ةه]|الكشف التقديري|طلب عروض|عروض اسعار|عروض أسعار|للمر[ةه] الثاني[ةه]|مناقص[ةه] رقم|اعلان رقم|إعلان رقم|رقم المناقص|رقم الإعلان|رقم الاعلان|دفتر (ال)?شروط|استلام (ال)?(وثائق|دفاتر|دفتر)|تأمين|التأمين|https?:\/\/(?!t\.me)|[\w.+-]+@[\w-]+\.[\w.]+|tender no|rfq|rfp|itb)/i.test(T));
+    return !!(r.bond || r.deadline || /(\.sy\/|\.sy\b|بالكتاب رقم|الكتاب رقم|بتاريخ\s*\d|الظرف المختوم|بالظرف|السرع[ةه] الكلي[ةه]|الكشف التقديري|طلب عروض|عروض اسعار|عروض أسعار|للمر[ةه] الثاني[ةه]|مناقص[ةه] رقم|اعلان رقم|إعلان رقم|رقم المناقص|رقم الإعلان|رقم الاعلان|دفتر (ال)?شروط|استلام (ال)?(وثائق|دفاتر|دفتر)|تأمين|التأمين|https?:\/\/(?!t\.me)|[\w.+-]+@[\w-]+\.[\w.]+|tender no|rfq|rfp|itb)/i.test(T));
   }
 
   /** مفتاح الجهة لتجميع مناقصاتها (بعد توحيد الكتابة وحذف الكلمات العامة) */
@@ -2484,7 +2589,7 @@ export class Db {
   chanCands(freshDays = 3) {
     const now = Date.now(), today = new Date(now + 3 * 3600e3).toISOString().slice(0, 10);
     // 3.9.3: الفرص الحديثة فقط (+ ما وافقت عليه في المراجعة)، والمستبعَد نهائياً يُعلَّم حتى لا يُقرأ كل مرة
-    const cols = `j.id,j.title,j.org,j.specs,j.govs,j.deadline,j.apply,j.src,j.url,j.text,j.created,j.posted,j.kind,j.bond,j.tcat,j.flags,j.untitled,j.sid`;
+    const cols = `j.id,j.title,j.org,j.specs,j.govs,j.deadline,j.apply,j.src,j.url,j.text,j.created,j.posted,j.kind,j.bond,j.tcat,j.flags,j.untitled,j.sid,j.media,j.image`;
     // 3.9.5: «علامة آخر فحص»: الجديد بعد آخر فحص فقط + ما بقي صالحاً ولم يُنشر بعد (طابور) + ما وافقت عليه
     const hw = +((this.one(`SELECT v FROM meta WHERE k='chan_hw'`) || {}).v || 0);
     let pend = []; try { pend = JSON.parse((this.one(`SELECT v FROM meta WHERE k='chan_pend'`) || {}).v || '[]'); } catch (_) { /* */ }
@@ -2507,7 +2612,8 @@ export class Db {
       const fr = !tender && this.fraudy(r.text);
       const c = fr ? '⚠️ اشتباه احتيال: يطلب مالاً' + (this.chanContact(r.text) ? ' • ' + this.chanContact(r.text) : '') : this.chanContact(r.text);
       // 3.9: الإعلانات الموجّهة للإناث تمر بفلتر المحتوى قبل ذلك؛ الذكور وغير المحدد تُنشر مع وسيلة التواصل؛ المراجعة هنا لشبهة الاحتيال فقط
-      if (!tender && r.untitled) { skip(r.id); continue; }   // بلا مسمى واضح لا يُنشر في القناة
+      if (!tender && r.untitled) { skip(r.id); continue; }
+      if (/(^|,)cancel(,|$)/.test(r.flags || '')) { skip(r.id); continue; }   // 3.10.11: مناقصة أُلغيت   // بلا مسمى واضح لا يُنشر في القناة
       let needs = tender ? !this.tenderFormal(r) : !!fr;
       if (needs && tender && r.sid && this.srcTrusted(r.sid)) needs = false;   // 3.10.9: مصدر وافقت على 5 من مناقصاته دون تعديل
       if (needs && tender && rev[r.id] == null && this.tenderEmpty(r)) {   // مناقصة فارغة ← أرشيف تلقائي
@@ -2599,6 +2705,12 @@ export class Db {
   }
 
   /** منشور مستقل لوظيفة واحدة */
+  mediaLink(r) {
+    let m = {}; try { m = JSON.parse(r.media || '{}'); } catch (_) { /* */ }
+    if (m.doc && m.fid) return `📎 <a href="${SITE}/m/${r.id}">${/\.(jpe?g|png|webp)$/i.test(m.doc.name || '') || m.kind === 'photo' ? 'صورة الإعلان الرسمي' : 'ملف الإعلان الرسمي'}</a>`;
+    const n = (m.imgs || []).length || (r.image ? 1 : 0);
+    return n ? `🖼 ` + Array.from({ length: Math.min(n, 4) }, (_, i) => `<a href="${SITE}/m/${r.id}?i=${i}">صورة ${n > 1 ? i + 1 : 'الإعلان'}</a>`).join(' • ') : '';
+  }
   chanJobText(r) {
     const { esc, tag, stag, lab } = this.chanFmt();
     const clean = this.cleanText(r.text, r.keepContact);
@@ -2618,6 +2730,7 @@ export class Db {
     const tail = [];
     const site = this.srcSite(r);
     if (site) tail.push(`🌐 المصدر: ${esc(site)}`);
+    { const md = this.mediaLink(r); if (md) tail.push(md); }   // 3.10.11: صورة/ملف الإعلان الرسمي من خادمنا
     tail.push(`📲 <a href="${SITE}/download?from=chp">حمّل تطبيق وظيفتي</a> — فرص حسب اختصاصك`);
     const tags = [...new Set([...lab(LABELS.govs, r.govs, ['unknown', 'all']).slice(0, 2).map(tag), ...specs.slice(0, 2).map(stag)])];
     if (tags.length) tail.push(tags.join(' '));
@@ -2649,6 +2762,7 @@ export class Db {
     if (ex) e.push('', esc(ex.length > 360 ? ex.slice(0, 357) + '…' : ex));
     const site = this.srcSite(r);
     if (site) e.push('', `🌐 المصدر: ${esc(site)}`);
+    { const md = this.mediaLink(r); if (md) e.push(md); }
     e.push('', ['#مناقصات', ...lab(LABELS.govs, r.govs, ['unknown', 'all']).slice(0, 2).map(tag)].join(' '));
     e.push('', `<a href="${this.botLink('report_' + r.id)}">⚠️ بلّغ عن إعلان مشبوه</a>`);
     return e.join('\n').slice(0, 3800);
@@ -2989,9 +3103,9 @@ export class Db {
 
   chanReviewList(state = 0) {
     const today = new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
-    return this.q(`SELECT r.job_id id, r.state, r.contact, r.at, r.by, r.edited, j.title, j.org, j.text, j.deadline, j.url, j.src, j.specs, j.govs, j.kind, (SELECT 1 FROM job_raw w WHERE w.job_id=j.id) raw FROM chan_review r JOIN jobs j ON j.id=r.job_id
+    return this.q(`SELECT r.job_id id, r.state, r.contact, r.at, r.by, r.edited, j.title, j.org, j.text, j.deadline, j.url, j.src, j.specs, j.govs, j.kind, j.image, j.media, (SELECT 1 FROM job_raw w WHERE w.job_id=j.id) raw FROM chan_review r JOIN jobs j ON j.id=r.job_id
       WHERE r.state=? AND j.hidden IN (0,5,6) AND NOT EXISTS (SELECT 1 FROM chan_posted p WHERE p.job_id=r.job_id) ORDER BY r.at DESC LIMIT 60`, state)
-      .map(x => ({ ...x, title: this.unNorm(x.text, x.title), org: this.unNorm(x.text, x.org), text: String(x.text || '').slice(0, 1500), expired: x.deadline && x.deadline < today ? 1 : 0, url: /^https?:/.test(x.url || '') ? x.url : '', raw: x.raw ? 1 : 0 }));
+      .map(x => ({ ...x, title: this.unNorm(x.text, x.title), org: this.unNorm(x.text, x.org), text: String(x.text || '').slice(0, 1500), expired: x.deadline && x.deadline < today ? 1 : 0, url: /^https?:/.test(x.url || '') ? x.url : '', raw: x.raw ? 1 : 0, im: x.image || '', md: this.mediaPub(x), media: undefined, image: undefined }));
   }
 
   srcTrusted(sid) { return ((this.one(`SELECT okn FROM sources WHERE id=?`, +sid) || {}).okn || 0) >= 5; }

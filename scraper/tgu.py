@@ -819,6 +819,57 @@ async def lib_tasks(client, ctx):
             ctx.log(f"تعذّر حفظ مهام المكتبة: {e}")
 
 
+async def media_tasks(client, ctx):
+    """3.10.11: ملفات الإعلانات (PDF/صورة كملف) من القنوات العامة ← نرسلها للبوت ليحفظ معرّفها، ثم نحذفها من المحادثة."""
+    bot = (getattr(ctx, "libcfg", None) or {}).get("bot")
+    if not bot or ctx.left() < 120:
+        return
+    try:
+        items = ctx.api("/tg/mediatodo").get("items", [])
+    except Exception as e:  # noqa
+        ctx.log(f"مرفقات الإعلانات: {e}")
+        return
+    if not items:
+        return
+    sent, fail, ok = [], [], 0
+    try:
+        for it in items:
+            if ctx.left() < 90:
+                break
+            m = re.match(r"https://t\.me/(?:s/)?([A-Za-z0-9_]+)/(\d+)", it.get("src", ""))
+            if not m:
+                fail.append(it["id"])
+                continue
+            try:
+                ms = await client.get_messages(m.group(1), ids=int(m.group(2)))
+                if ms and getattr(ms, "media", None):
+                    sm = await client.send_file(bot, ms.media, caption=f"jm:{it['id']}", force_document=False)
+                    sent.append(sm.id)
+                    ok += 1
+                else:
+                    fail.append(it["id"])
+            except errors.FloodWaitError as e:
+                ctx.log(f"⏸ مرفقات: انتظار {e.seconds}ث")
+                break
+            except Exception as e:  # noqa
+                fail.append(it["id"])
+                ctx.log(f"   مرفق {it['id']}: {type(e).__name__}: {str(e)[:80]}")
+            await asyncio.sleep(1.5)
+    finally:
+        if sent:
+            await asyncio.sleep(6)
+            try:
+                await client.delete_messages(bot, sent, revoke=True)
+            except Exception:  # noqa
+                pass
+        if fail:
+            try:
+                ctx.api("/tg/mediadone", {"fail": fail})
+            except Exception:  # noqa
+                pass
+        ctx.log(f"📎 مرفقات الإعلانات: جُلب {ok}" + (f" • فشل {len(fail)}" if fail else ""))
+
+
 async def lib_group(client, ctx, arch, media_of):
     """3.10: ينشر الملفات المجانية في مجموعة المكتبة، كل ملف في موضوع قسمه/اختصاصه (150 في الجولة)،
     وينقل ما تغيّر موضوعه، ويحذف ما صار محمياً أو مخفياً."""
@@ -1101,6 +1152,7 @@ async def acct_loop(ctx, client, sources, primary):
         ctx.lib_deadline = time.time() + 300
         await lib_tasks(client, ctx)
         ctx.lib_deadline = None
+        await media_tasks(client, ctx)
     # المجموعات والقنوات أولاً (سريعة)، ثم الملفات والبحث، ثم فهرسة البوتات الطويلة
     for s in sorted(sources, key=lambda x: x["kind"] == "tgbot"):
         if s["kind"] == "tgbot" and not did_extra:

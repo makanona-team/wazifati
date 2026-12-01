@@ -369,7 +369,7 @@ export function jobScore(text, c, opts = {}) {
 }
 
 // ===== المناقصات =====
-const TENDER_STRONG = rx(['مناقصه', 'مناقصات', 'استدراج عروض', 'طلب عروض', 'عروض اسعار', 'طلب عرض سعر', 'دعوه لتقديم العروض', 'دعوه للمناقصه', 'tender', 'tenders', 'rfq', 'rfp', 'itb', 'request for quotation', 'request for proposal', 'invitation to bid', 'invitation for bid', 'call for proposals', 'expression of interest', 'eoi', 'bidding', 'procurement notice', 'مزايده', 'تلزيم']);
+const TENDER_STRONG = rx(['عرض سعر', 'عروض الاسعار', 'طلب عرض', 'دايره المشتريات', 'قسم المشتريات', 'استدراج', 'تنويه بالغاء', 'مناقصه', 'مناقصات', 'استدراج عروض', 'طلب عروض', 'عروض اسعار', 'طلب عرض سعر', 'دعوه لتقديم العروض', 'دعوه للمناقصه', 'tender', 'tenders', 'rfq', 'rfp', 'itb', 'request for quotation', 'request for proposal', 'invitation to bid', 'invitation for bid', 'call for proposals', 'expression of interest', 'eoi', 'bidding', 'procurement notice', 'مزايده', 'تلزيم']);
 export const TCATS = [
   ['works', 'أعمال إنشائية وتأهيل', ['اعمال', 'انشاء', 'بناء', 'ترميم', 'تاهيل', 'اعاده تاهيل', 'تعبيد', 'صب', 'حفر', 'تمديد', 'شبكه مياه', 'شبكه صرف', 'construction', 'rehabilitation', 'civil works', 'works', 'building', 'renovation', 'paving', 'drilling', 'installation']],
   ['supply', 'توريد مواد ومعدات', ['توريد', 'تزويد', 'شراء', 'مواد', 'معدات', 'اجهزه', 'قرطاسيه', 'اثاث', 'سلل', 'مولدات', 'الواح', 'supply', 'supplies', 'procurement of', 'purchase', 'equipment', 'materials', 'items', 'furniture', 'stationery', 'kits', 'nfi', 'generators', 'solar panels']],

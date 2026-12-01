@@ -1649,7 +1649,7 @@ public class MainActivity extends Activity {
             h.box.addView(countdownBox(j, 58), new FrameLayout.LayoutParams(-1, -2));
             h.meta.setText((j.verified == 1 ? "✅ موثوق • " : "") + (j.phoneOnly() ? "📞 تواصل هاتفي فقط، تحقّق قبل الذهاب • " : "") + (j.doubt == 1 ? "⚠️ قد لا يكون وظيفة • " : "") + ago(j.posted) + " • " + j.src + (j.nSrc > 1 ? " +" + (j.nSrc - 1) : ""));
             String id = String.valueOf(j.id);
-            h.marks.setText((favs.contains(id) ? "⭐" : "") + (applied.contains(id) ? "✅" : "") + (j.shared != 0 ? "🤝" : "") + (j.image.isEmpty() ? "" : "📷"));
+            h.marks.setText((favs.contains(id) ? "⭐" : "") + (applied.contains(id) ? "✅" : "") + (j.shared != 0 ? "🤝" : "") + (j.image.isEmpty() ? "" : "📷") + (j.media.contains("\"doc\"") ? "📎" : "") + (j.cancelled() ? "❌" : ""));
             if (showMatch && !j.tender() && j.match < 0) { Match.Profile pf = Match.profile(c); if (pf != null) j.match = Match.score(c, j, pf).pct; }
             if (showMatch && !j.tender() && j.match >= 45) {
                 h.match.setVisibility(View.VISIBLE);
@@ -1861,7 +1861,8 @@ public class MainActivity extends Activity {
             c.addView(dw);
         }
         l.addView(c, lpm(this, -1, -2, 0, 10));
-        if (!j.image.isEmpty()) l.addView(imageView(j.image), lpm(this, -1, -2, 0, 10));
+        if (j.cancelled()) { TextView cx = text(this, "❌ أُلغيت هذه المناقصة بتنويه من الجهة", 14, RED, true); l.addView(cx, lpm(this, -1, -2, 0, 8)); }
+        addMedia(l, j.image, j.media);
 
         View qaView = j.tender() ? null : quickApply(j);
         if (qaView != null) l.addView(qaView, lpm(this, -1, -2, 0, 8));
@@ -4058,6 +4059,25 @@ public class MainActivity extends Activity {
     }
 
     // صورة الإعلان (منشورات تيليغرام بالصورة)
+    /** 3.10.11: صور الإعلان (حتى 4) + ملف الإعلان الرسمي من خادمنا */
+    private void addMedia(LinearLayout l, String image, String media) {
+        JSONObject md = null;
+        try { if (media != null && !media.isEmpty()) md = new JSONObject(media); } catch (Exception ignored) { }
+        JSONArray imgs = md == null ? null : md.optJSONArray("imgs");
+        if (imgs != null && imgs.length() > 0) { for (int i = 0; i < imgs.length(); i++) l.addView(imageView(imgs.optString(i)), lpm(this, -1, -2, 0, 10)); }
+        else if (image != null && !image.isEmpty()) l.addView(imageView(image), lpm(this, -1, -2, 0, 10));
+        JSONObject doc = md == null ? null : md.optJSONObject("doc");
+        if (doc != null) {
+            boolean ready = doc.optInt("ready") == 1;
+            String nm = doc.optString("name"), sz = doc.optString("size");
+            Button b = button(this, (ready ? "📎 " : "⏳ ") + (nm.isEmpty() ? "ملف الإعلان الرسمي" : nm) + (sz.isEmpty() ? "" : " • " + sz) + (ready ? "" : "\n(قيد التجهيز — يجهز خلال دقائق)"), false);
+            final String u = doc.optString("url");
+            b.setEnabled(ready && !u.isEmpty());
+            b.setOnClickListener(v -> { openUrl(u); try { Sync.ev(jo("k", "media")); } catch (Throwable ignored) { } });
+            l.addView(b, lpm(this, -1, -2, 0, 10));
+        }
+    }
+
     private View imageView(String url) {
         android.widget.ImageView iv = new android.widget.ImageView(this);
         iv.setAdjustViewBounds(true);
@@ -4368,6 +4388,7 @@ public class MainActivity extends Activity {
                     TextView full = text(this, str(o, "text"), 13, TEXT, false);
                     full.setTextIsSelectable(true);
                     rw.addView(full, lpm(this, -1, -2, 4, 0));
+                    addMedia(rw, str(o, "im"), str(o, "md"));
                     // 3.10.9: المنشور الأصلي + النص قبل التنظيف + التعديل قبل الموافقة
                     if (o.optInt("edited") == 1) rw.addView(text(this, "✏️ عُدّلت", 12, GREEN, true));
                     LinearLayout tools = row(this);

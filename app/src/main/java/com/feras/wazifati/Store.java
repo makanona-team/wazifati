@@ -35,6 +35,8 @@ public final class Store extends SQLiteOpenHelper {
         // 3.9: ثقة المصدر (0..100)، شارة «موثوق»، وسوم (ph تواصل هاتفي فقط)، بلا مسمى واضح
         public int tr = 50, verified, untitled;
         public String flags = "";
+        public String media = "";   // 3.10.11: {imgs:[..], doc:{name,size,url,ready}}
+        public boolean cancelled() { return hasFlag("cancel"); }
         public boolean phoneOnly() { return ("," + flags + ",").contains(",ph,"); }
         public boolean hasFlag(String f) { return ("," + flags + ",").contains("," + f + ","); }
         /** 3.10.1: تدريب/ورشة/فعالية (ليست وظيفة) */
@@ -63,13 +65,13 @@ public final class Store extends SQLiteOpenHelper {
     private final Context ctx;
 
     private Store(Context c) {
-        super(c, "wazifati.db", null, 4);
+        super(c, "wazifati.db", null, 5);
         ctx = c;
     }
 
     @Override
     public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE jobs (id INTEGER PRIMARY KEY, t TEXT, o TEXT, s TEXT, g TEXT, c TEXT, d TEXT, p INTEGER, src TEXT, n INTEGER, u TEXT, a TEXT, x TEXT, sh INTEGER, seen INTEGER DEFAULT 0, img TEXT, dt INTEGER DEFAULT 0, k TEXT DEFAULT 'job', tc TEXT, bd TEXT, tr INTEGER DEFAULT 50, vf INTEGER DEFAULT 0, fl TEXT, ut INTEGER DEFAULT 0)");
+        db.execSQL("CREATE TABLE jobs (id INTEGER PRIMARY KEY, t TEXT, o TEXT, s TEXT, g TEXT, c TEXT, d TEXT, p INTEGER, src TEXT, n INTEGER, u TEXT, a TEXT, x TEXT, sh INTEGER, seen INTEGER DEFAULT 0, img TEXT, dt INTEGER DEFAULT 0, k TEXT DEFAULT 'job', tc TEXT, bd TEXT, tr INTEGER DEFAULT 50, vf INTEGER DEFAULT 0, fl TEXT, ut INTEGER DEFAULT 0, md TEXT)");
         db.execSQL("CREATE INDEX jobs_p ON jobs(p)");
     }
 
@@ -90,6 +92,7 @@ public final class Store extends SQLiteOpenHelper {
             try { db.execSQL("ALTER TABLE jobs ADD COLUMN fl TEXT"); } catch (Exception ignored) { }
             try { db.execSQL("ALTER TABLE jobs ADD COLUMN ut INTEGER DEFAULT 0"); } catch (Exception ignored) { }
         }
+        if (o < 5) { try { db.execSQL("ALTER TABLE jobs ADD COLUMN md TEXT"); } catch (Exception ignored) { } }
     }
 
     // ===== الإعدادات =====
@@ -274,7 +277,7 @@ public final class Store extends SQLiteOpenHelper {
                 v.put("c", j.sector); v.put("d", j.deadline); v.put("p", j.posted); v.put("src", j.src); v.put("n", j.nSrc);
                 v.put("u", j.url); v.put("a", j.apply); v.put("x", j.text); v.put("sh", j.shared); v.put("seen", j.seen);
                 v.put("img", j.image); v.put("dt", j.doubt); v.put("k", j.kind); v.put("tc", j.tcat); v.put("bd", j.bond);
-                v.put("tr", j.tr); v.put("vf", j.verified); v.put("fl", j.flags); v.put("ut", j.untitled);
+                v.put("tr", j.tr); v.put("vf", j.verified); v.put("fl", j.flags); v.put("ut", j.untitled); v.put("md", j.media);
                 db.insertWithOnConflict("jobs", null, v, SQLiteDatabase.CONFLICT_IGNORE);
             }
             db.setTransactionSuccessful();
@@ -317,17 +320,28 @@ public final class Store extends SQLiteOpenHelper {
     /** كل الإعلانات بدون النص الكامل (للقوائم)، الأحدث أولاً. */
     public List<Job> all() {
         ArrayList<Job> l = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT id,t,o,s,g,c,d,p,src,n,u,a,sh,seen,x,img,dt,k,tc,bd,tr,vf,fl,ut FROM jobs ORDER BY p DESC, id DESC", null)) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT id,t,o,s,g,c,d,p,src,n,u,a,sh,seen,x,img,dt,k,tc,bd,tr,vf,fl,ut,md FROM jobs ORDER BY p DESC, id DESC", null)) {
             while (c.moveToNext()) {
                 Job j = new Job();
                 j.id = c.getLong(0); j.title = s(c, 1); j.org = s(c, 2); j.specs = s(c, 3); j.govs = s(c, 4); j.sector = s(c, 5);
                 j.deadline = s(c, 6); j.posted = c.getLong(7); j.src = s(c, 8); j.nSrc = c.getInt(9); j.url = s(c, 10); j.apply = s(c, 11);
                 j.shared = c.getInt(12); j.seen = c.getInt(13); j.text = s(c, 14); j.image = s(c, 15); j.doubt = c.getInt(16); j.kind = s(c, 17).isEmpty() ? "job" : s(c, 17); j.tcat = s(c, 18); j.bond = s(c, 19);
-                j.tr = c.isNull(20) ? 50 : c.getInt(20); j.verified = c.getInt(21); j.flags = s(c, 22); j.untitled = c.getInt(23);
+                j.tr = c.isNull(20) ? 50 : c.getInt(20); j.verified = c.getInt(21); j.flags = s(c, 22); j.untitled = c.getInt(23); j.media = s(c, 24);
                 l.add(j);
             }
         }
         return l;
+    }
+
+    /** 3.10.11: تحديث فرصة موجودة كاملةً (تعديل الأدمن، المرفقات، الإلغاء) مع الإبقاء على «مقروءة» */
+    public void upsert(Job j) {
+        ContentValues v = new ContentValues();
+        v.put("t", j.title); v.put("o", j.org); v.put("s", j.specs); v.put("g", j.govs); v.put("c", j.sector); v.put("d", j.deadline);
+        v.put("p", j.posted); v.put("src", j.src); v.put("n", j.nSrc); v.put("u", j.url); v.put("a", j.apply); v.put("x", j.text); v.put("sh", j.shared);
+        v.put("img", j.image); v.put("dt", j.doubt); v.put("k", j.kind); v.put("tc", j.tcat); v.put("bd", j.bond);
+        v.put("tr", j.tr); v.put("vf", j.verified); v.put("fl", j.flags); v.put("ut", j.untitled); v.put("md", j.media);
+        int n = getWritableDatabase().update("jobs", v, "id=?", new String[]{String.valueOf(j.id)});
+        if (n == 0) { ArrayList<Job> l = new ArrayList<>(); l.add(j); insert(l); }
     }
 
     public void delete(long id) {
