@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.18';
+const VERSION = '4.0.19';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -925,6 +925,7 @@ export class Db {
       if (rids.includes(String(m.from.id))) { const d = m.document || m.video || m.audio; this.run(`UPDATE learn SET bot_fid=? WHERE id=?`, d.file_id, +lm[1]); this.evAdd('lib_bot'); }
       return;
     }
+    if (m.forward_origin || m.forward_from_chat || m.forward_from || m.forward_sender_name || m.forward_date) return this.botForward(m);
     const text = String(m.text || '').trim();
     const send = (t, extra) => this.tgApi('sendMessage', { chat_id: m.chat.id, text: t, ...(extra || {}) });
     let mm;
@@ -1073,6 +1074,14 @@ export class Db {
       const lbl = { 1: '✅ تمت الموافقة — تُنشر في الدفعة القادمة', 2: '❌ رُفضت — تبقى في التطبيق فقط', 0: '↩ أُعيدت إلى «بانتظار المراجعة»' }[st];
       await this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: String(q.message.text || '').slice(0, 3500) + `\n\n${lbl} (${who})` });
       return ans(lbl.split(' — ')[0]);
+    }
+    if ((mm = d.match(/^fp:(\d+)$/))) {   // 4.0.19: «انشره الآن» لإعلان محوَّل موجود لم يُنشر في القناة
+      const id = +mm[1];
+      this.run(`DELETE FROM chan_posted WHERE job_id=? AND skip=1`, id);
+      this.run(`UPDATE jobs SET hidden=0, unhid=?, updated=? WHERE id=? AND hidden IN (5,6)`, Date.now(), Date.now(), id);
+      this.reviewSet(id, 1, ad.email);
+      await this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: String(q.message.text || '').slice(0, 3500) + '\n\n📢 يُنشر في الدفعة القادمة خلال دقائق' });
+      return ans('📢 يُنشر خلال دقائق');
     }
     if (d === 'noop') return ans();
     await ans();
@@ -1237,7 +1246,7 @@ export class Db {
         for (const sp of String(r.specs || '').split(',').filter(x => x && x !== 'other')) sps[sp] = (sps[sp] || 0) + r.n;
       }
       const tl = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 6);
-      text = `📨 التقديم — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n🖱 ضغطات «قدّم»: ${this.evSum('apply_click', days)}${meth ? '\n' + meth : ''}\n✔ سجّلوا في «طلباتي» أنهم قدّموا: ${this.evSum('applied', days)}\n📎 إيميلات أُرفقت بها السيرة تلقائياً: ${this.evSum('cv_attach', days)}\n🖼 مشاركة الفرص كصورة: ${this.evSum('job_img', days)} • فتحوا الفرصة من الصورة: ${(this.one(`SELECT SUM(n) n FROM ev WHERE k='job_view' AND v='img' AND day>?`, this.dayDm(days)) || {}).n || 0}\n\n` +
+      text = `📨 التقديم — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n🖱 ضغطات «قدّم»: ${this.evSum('apply_click', days)}${meth ? '\n' + meth : ''}\n✔ سجّلوا في «طلباتي» أنهم قدّموا: ${this.evSum('applied', days)}\n📎 إيميلات أُرفقت بها السيرة تلقائياً: ${this.evSum('cv_attach', days)}\n📨 إعلانات حُوِّلت للبوت: ${this.evSum('fwd', days)} (${this.evBy('fwd', days).map(x => ({ found: 'موجود عندنا', new: 'جديد', notjob: 'ليس إعلاناً', learn: 'تعليمي', expired: 'منتهٍ', blocked: 'محجوب', short: 'قصير', limit: 'تجاوز الحد' }[x.v] || x.v) + ' ' + x.n).join(' • ') || '—'})\n🤝 من المستخدمين: ${this.evSum('fwd_by', days)} جديد • نُشر منها ${this.evSum('fwd_pub', days)} • المساهمون ${this.evBy('fwd_by', days).length}\n🖼 مشاركة الفرص كصورة: ${this.evSum('job_img', days)} • فتحوا الفرصة من الصورة: ${(this.one(`SELECT SUM(n) n FROM ev WHERE k='job_view' AND v='img' AND day>?`, this.dayDm(days)) || {}).n || 0}\n\n` +
         (tops.length ? 'الأكثر تقديماً:\n' + tops.map((r, i) => `${i + 1}. ${this.unNorm('', r.title).slice(0, 50)}${r.org ? ' — ' + String(r.org).slice(0, 25) : ''} — ${r.n} ضغطة${r.vw ? ` من ${r.vw} مشاهدة (${Math.round(100 * r.n / r.vw)}%)` : ''}`).join('\n') : 'لا يوجد تقديم مسجّل بعد.') +
         (tl(orgs).length ? '\n\n🏢 الجهات الأكثر طلباً:\n' + tl(orgs).map(([o, n]) => `• ${o} — ${n}`).join('\n') : '') +
         (tl(sps).length ? '\n\n🏷 الاختصاصات:\n' + tl(sps).map(([sp, n]) => `• ${LABELS.specs[sp] || sp} — ${n}`).join('\n') : '');
@@ -3209,6 +3218,101 @@ export class Db {
     return { ok: true, changed: keys, learned };
   }
 
+  /** 4.0.19: رسالة محوَّلة للبوت ← هل الإعلان عندنا؟ إن لم يكن ← يُعالج كإعلان جديد ويُعرض للمراجعة قبل النشر */
+  async botForward(m) {
+    const uid = String(m.from.id), ad = this.tgAdmin(uid);
+    const send = (t, kb) => this.tgApi('sendMessage', { chat_id: m.chat.id, text: String(t).slice(0, 4000), disable_web_page_preview: true, reply_to_message_id: m.message_id, ...(kb ? { reply_markup: { inline_keyboard: kb } } : {}) });
+    let text = String(m.text || m.caption || '').trim();
+    const photo = m.photo && m.photo.length ? m.photo[m.photo.length - 1] : null, doc = m.document || null;
+    if (!text && photo && m.media_group_id) return;   // صور الألبوم الباقية: يكفي العنصر الذي فيه النص
+    if (!ad) {
+      const used = (this.one(`SELECT SUM(n) n FROM ev WHERE k='fwd_u' AND v=? AND day>?`, uid, this.dayDm(1)) || {}).n || 0;
+      if (used >= 20) { this.evAdd('fwd', 'limit'); return send('⏳ وصلت للحد اليومي (20 إعلاناً). شكراً لك، أرسل غيرها غداً 🌷'); }
+      this.evAdd('fwd_u', uid);
+    }
+    // الروابط المخفية خلف النص (text_link) ← تُضاف للنص لأنها غالباً رابط التقديم
+    const links = [];
+    for (const e of (m.entities || m.caption_entities || [])) if (e.type === 'text_link' && e.url && !links.includes(e.url)) links.push(e.url);
+    const extra = links.filter(u => !text.includes(u) && !/t\.me\/|telegram\.me/i.test(u));
+    if (extra.length) text += '\n' + extra.join('\n');
+    // المصدر الأصلي
+    const fo = m.forward_origin || {};
+    const ch = fo.chat || m.forward_from_chat || null, omid = fo.message_id || m.forward_from_message_id || 0;
+    const un = ch && ch.username ? ch.username : '';
+    const url = ch && omid ? (un ? `https://t.me/${un}/${omid}` : `https://t.me/c/${String(ch.id).replace(/^-100/, '')}/${omid}`) : '';
+    const srcName = ch ? String(ch.title || un || 'تيليغرام').slice(0, 60) : 'تحويل للبوت';
+    // 1) مطابقة تامة بالرابط
+    let job = url ? this.one(`SELECT id FROM jobs WHERE url IN (?,?) LIMIT 1`, url, url.toLowerCase()) : null;
+    let how = job ? 'link' : '';
+    // 2) نفس الإعلان من مصدر آخر (رابط التقديم، الرقم المرجعي، الجهة+الموعد+المحافظة)
+    if (!job && text.length >= 20) {
+      const c = classify(this.cleanKeep(text), { now: new Date(), links, learned: this.specLearned() });
+      const { k1, k2 } = dupKeys(c, this.cleanKeep(text));
+      job = this.one(`SELECT id FROM jobs WHERE k1=? OR (?<>'' AND k2=?) LIMIT 1`, k1, k2, k2);
+      if (!job) { const xk = crossKeys(c, text); if (xk.length) job = this.one(`SELECT job_id id FROM job_keys WHERE k IN (${xk.map(() => '?').join(',')}) AND at>? LIMIT 1`, ...xk, Date.now() - 30 * DAY); }
+      if (job) how = 'same';
+    }
+    if (job) { this.evAdd('fwd', 'found'); if (ad) this.evAdd('fwd_ad', 'found'); return this.fwdFound(job.id, how, send, ad); }
+    // 3) إعلان جديد
+    if (text.length < 20 && !photo && !doc) { this.evAdd('fwd', 'short'); return send('🤔 الرسالة قصيرة جداً ولا تشبه إعلان وظيفة. حوّل منشور الإعلان كاملاً.'); }
+    if (url) this.run(`DELETE FROM seen WHERE url=?`, url);   // فُحص سابقاً ورُفض ← نعيد الحكم عليه (التحويل إشارة أنه مهم)
+    const post = { url, text, date: Date.now(), links, srcName, image: photo ? SITE + '/m/0' : '' };
+    const r = this.addJob(post, { sharedBy: 'tg:' + uid });
+    const j = url ? this.one(`SELECT id, hidden FROM jobs WHERE url=? ORDER BY id DESC LIMIT 1`, url) : this.one(`SELECT id, hidden FROM jobs WHERE shared_by=? ORDER BY id DESC LIMIT 1`, 'tg:' + uid);
+    const fresh = j && ['added', 'held'].includes(r);
+    if (r === 'dup' || r === 'seen') { this.evAdd('fwd', 'found'); const d = j || null; return d ? this.fwdFound(d.id, 'same', send, ad) : send('✅ هذا الإعلان موجود عندنا مسبقاً.'); }
+    if (r === 'learn') { this.evAdd('fwd', 'learn'); return send('📚 هذا منشور تعليمي وليس إعلان وظيفة، فأُضيف إلى مكتبة التعلّم في التطبيق. شكراً لك 🌷'); }
+    if (r === 'expired') { this.evAdd('fwd', 'expired'); return send('⌛ موعد التقديم على هذا الإعلان انتهى، فلن يُنشر.'); }
+    if (r === 'blocked') { this.evAdd('fwd', 'blocked'); return send('⛔ هذا الإعلان لا يتوافق مع معايير النشر عندنا.'); }
+    if (!fresh) { this.evAdd('fwd', 'notjob'); return send('🤔 لا يبدو هذا إعلان وظيفة أو مناقصة. إن كان كذلك، حوّل المنشور الأصلي كاملاً.'); }
+    // مرفق الرسالة (صورة/ملف) ← من البوت مباشرة
+    if (photo || doc) {
+      const md = { fid: (doc || photo).file_id, kind: doc ? 'doc' : 'photo', doc: { name: doc ? String(doc.file_name || 'ملف').slice(0, 120) : 'photo.jpg', size: '' }, src: url };
+      this.run(`UPDATE jobs SET media=?, image=CASE WHEN ? THEN ? ELSE image END WHERE id=?`, JSON.stringify(md), photo ? 1 : 0, `${SITE}/m/${j.id}`, j.id);
+    }
+    // لا نشر قبل الموافقة: يدخل المراجعة ببطاقة معاينة
+    this.run(`UPDATE jobs SET hidden=5, mod=MAX(COALESCE(mod,0),1), updated=? WHERE id=? AND hidden=0`, Date.now(), j.id);
+    const who = ad ? '' : `👤 من: ${[m.from.first_name, m.from.last_name].filter(Boolean).join(' ').slice(0, 40)}${m.from.username ? ' @' + m.from.username : ''}`;
+    this.run(`INSERT INTO chan_review(job_id,state,contact,at) VALUES(?,0,?,?) ON CONFLICT(job_id) DO UPDATE SET state=0, contact=excluded.contact, at=excluded.at`, j.id, ('📨 مُحوَّل للبوت' + (who ? ' • ' + who : '')).slice(0, 250), Date.now());
+    this.evAdd('fwd', 'new'); if (ad) this.evAdd('fwd_ad', 'new'); else this.evAdd('fwd_by', uid);
+    const card = this.fwdCard(j.id, who);
+    if (ad) return send(card.text, card.kb);
+    await this.notifyAdmins(card.text, card.kb);
+    return send('🙏 شكراً! الإعلان جديد علينا، أُرسل للمراجعة، وسيصلك إشعار هنا حين يُنشر.');
+  }
+
+  fwdCard(id, who) {
+    const r = this.one(`SELECT id, title, org, govs, specs, deadline, kind, text, url, media FROM jobs WHERE id=?`, id) || {};
+    const t = `🆕 إعلان مُحوَّل — معاينة قبل النشر${who ? '\n' + who : ''}\n\n💼 ${this.unNorm(r.text, r.title)}${r.org ? '\n🏢 ' + this.unNorm(r.text, r.org) : ''}` +
+      `${r.govs && r.govs !== 'unknown' ? '\n📍 ' + String(r.govs).split(',').map(g => (LABELS.govs || {})[g] || g).join('، ') : ''}${r.specs && r.specs !== 'other' ? '\n🏷 ' + String(r.specs).split(',').map(x => (LABELS.specs || {})[x] || x).join('، ') : ''}` +
+      `${r.deadline ? '\n⏳ ' + r.deadline : ''}${r.media ? '\n📎 مع مرفق' : ''}\n\n${String(r.text || '').slice(0, 1400)}`;
+    const kb = [[{ text: '✅ انشر في القناة والتطبيق', callback_data: `ra:${id}` }, { text: '❌ تجاهل', callback_data: `rr:${id}` }],
+      [{ text: '✏️ عدّل من التطبيق (المراجعة)', url: `${SITE}/j/${id}?c=fwd` }, ...(/^https?:/.test(r.url || '') ? [{ text: '🔗 الأصلي', url: r.url }] : [])]];
+    return { text: t, kb };
+  }
+
+  fwdFound(id, how, send, ad) {
+    const r = this.one(`SELECT id, title, hidden, deadline, created FROM jobs WHERE id=?`, id) || {};
+    const cp = this.one(`SELECT msg_id, skip, at FROM chan_posted WHERE job_id=?`, id);
+    const rv = this.one(`SELECT state FROM chan_review WHERE job_id=?`, id);
+    const today = new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
+    const ago = t => { const h = Math.round((Date.now() - t) / 3600e3); return h < 1 ? 'قبل قليل' : h < 24 ? `منذ ${h} ساعة` : `منذ ${Math.round(h / 24)} يوم`; };
+    const chan = this.chanCfg().chat.replace(/^@/, '');
+    const head = `${how === 'link' ? '✅ هذا الإعلان عندنا' : '✅ هذا الإعلان عندنا (نفس الإعلان من مصدر آخر)'}\n💼 ${String(r.title || '').slice(0, 100)}\n\n`;
+    const kb = [[{ text: '📲 في التطبيق', url: `${SITE}/j/${id}?c=fwd` }]];
+    let st;
+    if (cp && cp.msg_id > 0 && !cp.skip) { st = `📣 منشور في القناة ${ago(cp.at)}.`; kb[0].unshift({ text: '📣 في القناة', url: `https://t.me/${chan}/${cp.msg_id}` }); }
+    else if (r.hidden === 5) st = '⏳ موجود وبانتظار المراجعة قبل النشر.';
+    else if (r.hidden === 6) st = '⛔ موجود لكنه محجوب (لا يتوافق مع معايير النشر).';
+    else if (r.hidden >= 2) st = '🗑 كان عندنا وحُذف.';
+    else if (r.deadline && r.deadline < today) st = '⌛ موجود في التطبيق لكن موعده انتهى.';
+    else if (cp && cp.skip) st = '📲 موجود في التطبيق، ولم يُنشر في القناة (استُبعد من النشر).';
+    else if (rv && rv.state === 2) st = '📲 موجود في التطبيق، ورُفض نشره في القناة عند المراجعة.';
+    else st = `📲 موجود في التطبيق ${ago(r.created)}، ولم يُنشر في القناة بعد.`;
+    if (ad && !(cp && cp.msg_id > 0 && !cp.skip) && r.hidden < 2 && !(r.deadline && r.deadline < today)) kb.push([{ text: '📢 انشره الآن في القناة', callback_data: `fp:${id}` }]);
+    return send(head + st, kb);
+  }
+
   reviewSet(id, state, by) {
     const j = this.one(`SELECT text, hidden, sid FROM jobs WHERE id=?`, +id) || {};
     this.run(`INSERT INTO chan_review(job_id,state,contact,at,by,warned) VALUES(?,?,?,?,?,0) ON CONFLICT(job_id) DO UPDATE SET state=excluded.state, at=excluded.at, by=excluded.by, warned=0`,
@@ -3225,6 +3329,16 @@ export class Db {
     if (j.sid && state === 1 && !ed) this.run(`UPDATE sources SET okn=COALESCE(okn,0)+1 WHERE id=?`, j.sid);
     if (j.sid && state === 2) this.run(`UPDATE sources SET okn=0 WHERE id=?`, j.sid);
     this.evAdd('review', ['', 'ok', 'no', 'arch'][state] || 'undo');
+    const sb = (this.one(`SELECT shared_by, title FROM jobs WHERE id=?`, +id) || {});
+    const tgu = /^tg:(\d+)$/.exec(sb.shared_by || '');
+    if (tgu && (state === 1 || state === 2) && !this.one(`SELECT 1 FROM meta WHERE k=?`, 'fwd_done_' + id)) {   // 4.0.19: إبلاغ المستخدم الذي حوّل الإعلان
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'fwd_done_' + id, String(state));
+      if (state === 1) this.evAdd('fwd_pub', tgu[1]);
+      this.ctx.waitUntil(this.tgApi('sendMessage', { chat_id: tgu[1], text: state === 1
+        ? `✅ وافقنا على الإعلان الذي أرسلته ويُنشر في القناة والتطبيق خلال دقائق:\n«${String(sb.title || '').slice(0, 90)}»\n\nشكراً لمساهمتك 🌷`
+        : `شكراً لك 🌷 الإعلان الذي أرسلته «${String(sb.title || '').slice(0, 70)}» لم يُعتمد للنشر هذه المرة.`,
+        ...(state === 1 ? { reply_markup: { inline_keyboard: [[{ text: '📲 الفرصة في التطبيق', url: `${SITE}/j/${id}?c=fwd` }]] } } : {}) }).catch(() => null));
+    }
     if (state === 1) this.ctx.waitUntil(this.chanFlush());
     return { ok: true };
   }
