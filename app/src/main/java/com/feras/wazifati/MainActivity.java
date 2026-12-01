@@ -326,6 +326,7 @@ public class MainActivity extends Activity {
     private void handleLink(Intent i) {
         Uri d = i == null ? null : i.getData();
         if (d == null || !"wazifati".equals(d.getScheme())) return;
+        if (i.hasExtra("from_notif")) { try { Sync.ev(jo("k", "notif_open", "why", i.getStringExtra("from_notif"))); } catch (Throwable ignored) { } i.removeExtra("from_notif"); }
         i.setData(null);
         long id;
         try { id = Long.parseLong(d.getLastPathSegment()); } catch (Exception e) { return; }

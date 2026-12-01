@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.12';
+const VERSION = '4.0.13';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -619,6 +619,10 @@ export class Db {
         if (b.k === 'notif') for (const x of ['sent', 'spec', 'cv', 'saved', 's_untitled', 's_train', 's_gender', 's_gov']) { const n = Math.min(500, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', x, n); }
         if (b.k === 'notif_nope') { this.evAdd('nt', 'nope_clicks'); for (const x of ['n', 'spec', 'cv', 'saved', 'gov']) { const n = Math.min(100, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', 'nope_' + x, n); } }
         if (b.k === 'gender') this.evAdd('gender', String(+b.v || 0));
+        // 4.0.13: إشعار لكل فرصة: الفتح والحفظ
+        if (b.k === 'notif_open') { const w = String(b.why || ''); this.evAdd('nt', 'open'); this.evAdd('nt', 'open_' + (w.includes('🎯') ? 'spec' : w.includes('📄') ? 'cv' : w.includes('🔎') ? 'saved' : 'other')); }
+        if (b.k === 'notif_save') this.evAdd('nt', 'save');
+        if (b.k === 'notif_each') { const sh = Math.min(5, +b.shown || 0), mo = Math.min(500, +b.more || 0); if (sh) this.evAdd('nt', 'shown', sh); if (mo) this.evAdd('nt', 'more', mo); this.evAdd('nt', 'batches'); }
         if (b.k === 'media') this.evAdd('media_app');
         return json({ ok: true });
       }
@@ -1204,6 +1208,7 @@ export class Db {
       text = `🔔 إشعارات الفرص — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n📨 أُرسل: ${sent} فرصة في الإشعارات\n` +
         `• 🎯 اختصاصه: ${m.spec || 0} (${pc(m.spec)})\n• 📄 سيرته 60%+: ${m.cv || 0} (${pc(m.cv)})\n• 🔎 بحث محفوظ: ${m.saved || 0} (${pc(m.saved)})\n\n` +
         `🚫 استُبعد قبل الإرسال:\n• بلا مسمى: ${m.s_untitled || 0}\n• تدريبات (المفتاح معطّل): ${m.s_train || 0}\n• موجّه للجنس الآخر: ${m.s_gender || 0}\n• خارج محافظاته: ${m.s_gov || 0}\n\n` +
+        `🔔 ظهرت كإشعار مستقل: ${m.shown || 0} (في ${m.batches || 0} دفعة) • في «و X أخرى»: ${m.more || 0}\n👆 فُتحت من الإشعار: ${m.open || 0} (${m.shown ? Math.round(100 * (m.open || 0) / m.shown) + '%' : '—'}) — اختصاص ${m.open_spec || 0} • سيرة ${m.open_cv || 0} • بحث ${m.open_saved || 0}\n🔖 حُفظت من الإشعار: ${m.save || 0}\n\n` +
         `👎 «لا تناسبني»: ${m.nope_clicks || 0} ضغطة على ${nope} فرصة (${pc(nope)} من المرسل)\n   حسب السبب: اختصاص ${m.nope_spec || 0} • سيرة ${m.nope_cv || 0} • بحث ${m.nope_saved || 0} • محافظة فقط ${m.nope_gov || 0}\n\n` +
         `👤 الجنس (كل الوقت): ذكر ${g['1'] || 0} • أنثى ${g['2'] || 0} • لم يحدد ${g['3'] || 0}`;
       kb = [per('nt', days), [{ text: '🔄 تحديث', callback_data: v }], back];

@@ -9,6 +9,7 @@ import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -410,6 +411,7 @@ public final class Sync {
     static void notifyJobs(Context c, List<Store.Job> jobs, boolean digest, java.util.Map<Long, String> why) {
         if (!canPost(c)) return;
         channels(c);
+        if (!digest) { notifyEach(c, jobs, why); return; }
         int n = jobs.size();
         Intent o = new Intent(c, MainActivity.class).putExtra("tab", 0).putExtra("new", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent pi = PendingIntent.getActivity(c, 1, o, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -444,6 +446,61 @@ public final class Sync {
                 .build();
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         if (nm != null) nm.notify(10, note);
+    }
+
+    /** 4.0.6: إشعار لكل فرصة (أفضل 5) مجمّعة تحت عنوان واحد؛ الضغط يفتح الفرصة نفسها */
+    static void notifyEach(Context c, List<Store.Job> jobs, java.util.Map<Long, String> why) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (nm == null || jobs.isEmpty()) return;
+        ArrayList<Store.Job> l = new ArrayList<>(jobs);
+        final java.util.Map<Long, String> w0 = why == null ? new java.util.HashMap<>() : why;
+        java.util.Collections.sort(l, (a, b) -> rank(w0.get(b.id)) - rank(w0.get(a.id)));   // الأقوى مطابقةً أولاً
+        int n = l.size(), show = Math.min(5, n);
+        String GROUP = "wazifati_jobs";
+        Notification.InboxStyle sum = new Notification.InboxStyle();
+        for (int i = 0; i < show; i++) {
+            Store.Job j = l.get(i);
+            String w = w0.get(j.id);
+            String g = Labels.names(Labels.GOVS, j.govs);
+            String sub = (j.org == null || j.org.isEmpty() ? "" : j.org) + (g.isEmpty() ? "" : (j.org == null || j.org.isEmpty() ? "" : " • ") + "📍 " + g);
+            String snip = j.text == null ? "" : j.text.replaceAll("\\s+", " ").trim();
+            if (snip.length() > 220) snip = snip.substring(0, 220) + "…";
+            int nid = 2000 + (int) (j.id % 100000);
+            Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse("wazifati://job/" + j.id), c, MainActivity.class)
+                    .putExtra("from_notif", w == null ? "" : w.replaceAll("[0-9%]", "")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pi = PendingIntent.getActivity(c, nid, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            Intent nope = new Intent(c, NotifReceiver.class).setAction(NotifReceiver.NOPE).putExtra("ids", String.valueOf(j.id)).putExtra("why", w == null ? "" : w.replaceAll("[0-9%]", "")).putExtra("nid", nid);
+            Intent save = new Intent(c, NotifReceiver.class).setAction(NotifReceiver.SAVE).putExtra("id", j.id).putExtra("nid", nid);
+            Notification.Builder b = new Notification.Builder(c, CH_JOBS)
+                    .setSmallIcon(R.drawable.ic_stat)
+                    .setContentTitle((w == null ? "" : w + " ") + j.title)
+                    .setContentText(sub.isEmpty() ? snip : sub)
+                    .setStyle(new Notification.BigTextStyle().bigText((sub.isEmpty() ? "" : sub + "\n\n") + snip))
+                    .setGroup(GROUP).setAutoCancel(true).setContentIntent(pi).setWhen(j.posted > 0 ? j.posted : System.currentTimeMillis()).setShowWhen(true)
+                    .addAction(new Notification.Action.Builder(null, "🔖 احفظ", PendingIntent.getBroadcast(c, nid * 10 + 1, save, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build())
+                    .addAction(new Notification.Action.Builder(null, "👎 لا تناسبني", PendingIntent.getBroadcast(c, nid * 10 + 2, nope, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build());
+            if (i > 0) b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);   // صوت واحد للدفعة
+            nm.notify(nid, b.build());
+            sum.addLine((w == null ? "" : w + " ") + j.title);
+        }
+        String title = n == 1 ? "فرصة جديدة تناسبك" : n + " فرص جديدة تناسبك";
+        if (n > show) sum.setSummaryText("و" + (n - show) + " فرص أخرى — اضغط للقائمة");
+        sum.setBigContentTitle(title);
+        Intent o = new Intent(c, MainActivity.class).putExtra("tab", 0).putExtra("new", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent opi = PendingIntent.getActivity(c, 1, o, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        nm.notify(10, new Notification.Builder(c, CH_JOBS).setSmallIcon(R.drawable.ic_stat).setContentTitle(title)
+                .setContentText(n > show ? "أفضل " + show + " هنا، و" + (n - show) + " أخرى في التطبيق" : l.get(0).title)
+                .setStyle(sum).setGroup(GROUP).setGroupSummary(true).setNumber(n).setAutoCancel(true).setContentIntent(opi)
+                .setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY).build());
+        try { ev(new org.json.JSONObject().put("k", "notif_each").put("shown", show).put("more", n - show)); } catch (Exception ignored) { }
+    }
+
+    static int rank(String w) {
+        if (w == null) return 0;
+        if (w.startsWith("🎯")) return 300;
+        if (w.startsWith("📄")) { try { return 100 + Integer.parseInt(w.replaceAll("\\D", "")); } catch (Exception e) { return 150; } }
+        if (w.startsWith("🔎")) return 250;
+        return 50;
     }
 
     static void notifyTenders(Context c, List<Store.Job> l) {
