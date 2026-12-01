@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.20';
+const VERSION = '4.0.21';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -863,8 +863,13 @@ export class Db {
   async tgApi(method, body) {
     const r = await fetch(`https://api.telegram.org/bot${this.env.TG_BOT_TOKEN}/${method}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: tgJson(body || {}) });
-    return r.json().catch(() => ({}));
+    const j = await r.json().catch(() => ({}));
+    // 4.0.21: تيليغرام طلب التمهّل (429) ← نحفظ موعد الاستئناف فلا نرسل للقناة قبله
+    if (j && j.error_code === 429 && body && String(body.chat_id) === String(this.chanCfg().chat)) { const ra = +((j.parameters || {}).retry_after || 30); this._tgWait = Date.now() + (ra + 2) * 1000; this.evAdd('tg_429', method); }
+    return j;
   }
+
+  tgWaiting() { return (this._tgWait || 0) > Date.now(); }
 
   /** يبدأ دخولاً عبر تيليغرام: رمز لمرة واحدة صالح 5 دقائق + رابط البوت. يضبط الـwebhook أول مرة تلقائياً. */
   async tgLoginStart(url) {
@@ -2859,7 +2864,8 @@ export class Db {
   }
 
   async chanFail(cfg, r) {
-    const err = String((r && r.description) || 'فشل الإرسال').slice(0, 200);
+    if (r && r.error_code === 429) return { ok: false, err: 'wait' };   // 4.0.21: تمهّل مؤقت يُستأنف تلقائياً، ليس عطلاً
+    const err = String((r && r.description) || 'فشل الإرسال').replace(/\d+/g, 'N').slice(0, 200);
     let prev = {}; try { prev = JSON.parse((this.one(`SELECT v FROM meta WHERE k='chan_err'`) || {}).v || '{}'); } catch (_) { /* */ }
     const same = prev.err === err && prev.told && Date.now() - prev.told < 6 * 3600e3;
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_err',?)`, JSON.stringify({ err, at: Date.now(), told: same ? prev.told : Date.now() }));
@@ -2934,11 +2940,14 @@ export class Db {
   /** تحديث المنشور بدل تكراره: إن تغيّرت الفرصة (موعد/رابط/دمج مصدر جديد) بعد نشرها */
   async chanEdits(cfg, origin) {
     const rows = this.q(`SELECT j.*, p.msg_id, p.at pat FROM chan_posted p JOIN jobs j ON j.id=p.job_id
-      WHERE p.skip=0 AND p.msg_id>0 AND COALESCE(j.kind,'job')='job' AND j.updated > MAX(p.at, COALESCE(p.ed,0)) + 60000 AND p.at > ? LIMIT 20`, Date.now() - 7 * DAY);
+      WHERE p.skip=0 AND p.msg_id>0 AND COALESCE(j.kind,'job')='job' AND j.updated > MAX(p.at, COALESCE(p.ed,0)) + 60000 AND p.at > ? LIMIT 8`, Date.now() - 7 * DAY);
     let n = 0;
     for (const r of rows) {
+      if (this.tgWaiting()) break;   // 4.0.21: 8 تعديلات على الأكثر بفاصل ثانية، وتوقف عند طلب التمهّل (الباقي في الجولة التالية)
+      if (n) await new Promise(z => setTimeout(z, 1100));
       r.keepContact = this.keepC(r);
       const res = await this.tgApi('editMessageText', { chat_id: cfg.chat, message_id: r.msg_id, text: this.chanJobText(r), parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: this.chanKb(r, origin, false) });
+      if (res.error_code === 429) break;
       this.run(`UPDATE chan_posted SET ed=? WHERE job_id=?`, Date.now(), r.id);
       if (res.ok) n++;
     }
@@ -2970,6 +2979,11 @@ export class Db {
     try {
       const cfg = this.chanCfg();
       if (!this.env.TG_BOT_TOKEN) return { off: true };
+      if (this.tgWaiting()) {   // 4.0.21: ننتظر المهلة التي طلبها تيليغرام ثم نكمل تلقائياً بلا تنبيه
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_more','1')`);
+        try { await this.ctx.storage.setAlarm(this._tgWait + 1000); } catch (_) { /* */ }
+        return { wait: Math.round((this._tgWait - Date.now()) / 1000) };
+      }
       if (!cfg.on || cfg.mode === 'best') return { off: true, subs: await this.subDrain(30) };
       let fill = null; try { fill = JSON.parse((this.one(`SELECT v FROM meta WHERE k='chan_fill'`) || {}).v || 'null'); } catch (_) { /* */ }
       if (fill && !fill.on) fill = null;
@@ -3002,9 +3016,16 @@ export class Db {
           err = res; break;
         }
         n++;
+        if (this.tgWaiting()) break;
         if (!fill && r.posted && r.posted > now - 2 * DAY && r.posted < now) { this.evAdd('speed', '', Math.round((now - r.posted) / 60e3)); this.evAdd('speed_n'); }
       }
       this._filling = false;
+      if (err && err.error_code === 429) {   // تمهّل مؤقت: لا تنبيه، نستأنف بعد المهلة
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('chan_more','1')`);
+        try { await this.ctx.storage.setAlarm((this._tgWait || Date.now() + 40e3) + 1000); } catch (_) { /* */ }
+        if (n) this.chanDone(cfg, n + ' منشور');
+        return { ok: true, n, wait: true };
+      }
       if (err && !n) { await this.chanFail(cfg, err); return { ok: false, err: err.description }; }
       if (n) this.chanDone(cfg, n + ' منشور');
       const left = q.length - n;
