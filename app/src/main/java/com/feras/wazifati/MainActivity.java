@@ -3519,6 +3519,13 @@ public class MainActivity extends Activity {
             Button dsc = button(this, "📡 القنوات المكتشفة والبحث عن قنوات جديدة", true);
             dsc.setOnClickListener(v -> adminDisc(0));
             l.addView(dsc, lpm(this, -1, -2, 0, 8));
+            // 3.10.10: بحث في المصادر (الاسم/الرابط/المعرّف) + بطاقة الأداء
+            android.widget.EditText sq = new android.widget.EditText(this);
+            sq.setHint("🔎 ابحث عن مصدر بالاسم أو الرابط…");
+            sq.setSingleLine(true);
+            l.addView(sq, lpm(this, -1, -2, 0, 8));
+            final java.util.ArrayList<View> rowsV = new java.util.ArrayList<>();
+            final java.util.ArrayList<String> hay = new java.util.ArrayList<>();
             boolean pendHeader = false, actHeader = false;
             for (int i = 0; i < a.length(); i++) {
                 JSONObject s = a.optJSONObject(i);
@@ -3526,8 +3533,35 @@ public class MainActivity extends Activity {
                 boolean pending = s.optInt("pending") == 1;
                 if (pending && !pendHeader) { l.addView(section("🔴 بانتظار موافقتك")); pendHeader = true; }
                 if (!pending && !actHeader) { l.addView(section("📡 كل المصادر (" + countActive(a) + ")")); actHeader = true; }
-                l.addView(pending ? pendingRow(s, dh[0]) : sourceRow(s, dh[0]), lpm(this, -1, -2, 0, 8));
+                View rv = pending ? pendingRow(s, dh[0]) : sourceRow(s, dh[0]);
+                if (!pending) { final long sid0 = s.optLong("id"); rv.setOnLongClickListener(v -> { sourcePerf(sid0); return true; }); }
+                l.addView(rv, lpm(this, -1, -2, 0, 8));
+                rowsV.add(rv); hay.add((str(s, "name") + " " + str(s, "value") + " " + str(s, "orig")).toLowerCase());
             }
+            sq.addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence c, int a1, int b1, int c1) { }
+                public void onTextChanged(CharSequence c, int a1, int b1, int c1) { }
+                public void afterTextChanged(android.text.Editable e) {
+                    String q = e.toString().trim().toLowerCase();
+                    for (int i = 0; i < rowsV.size(); i++) rowsV.get(i).setVisibility(q.isEmpty() || hay.get(i).contains(q) ? View.VISIBLE : View.GONE);
+                }
+            });
+        });
+    }
+
+    /** 3.10.10: بطاقة أداء مصدر (اضغط مطولاً على أي مصدر) */
+    private void sourcePerf(long id) {
+        get("/admin/sources/perf?id=" + id, r -> {
+            boolean repo = r.optInt("repo") == 1;
+            AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("📊 أداء المصدر").setMessage(str(r, "text")).setNegativeButton("إغلاق", null);
+            java.util.function.Consumer<String> act = a -> post("/admin/sources/act", jo("id", id, "act", a), z -> Toast.makeText(this,
+                    a.equals("repo") ? "🗄 نُقل إلى المستودع" : a.equals("keep") ? "✅ أُبقي (لن يُقترح قبل 60 يوماً)" : a.equals("daily") ? "📉 صار يُجلب مرة يومياً" : "↩ أُعيد للجلب", Toast.LENGTH_SHORT).show());
+            if (repo) b.setPositiveButton("↩ أعِده", (d, w) -> act.accept("back"));
+            else {
+                b.setPositiveButton("🗄 إلى المستودع", (d, w) -> act.accept("repo"));
+                b.setNeutralButton("✅ أبقِه", (d, w) -> act.accept("keep"));
+            }
+            b.show();
         });
     }
 
@@ -3590,6 +3624,11 @@ public class MainActivity extends Activity {
         else if (s.optLong("last_ok", 0) > 0) st = "✅ " + ago(s.optLong("last_ok")) + " • أضاف " + s.optInt("total") + " إعلاناً" + (s.optInt("learn_total") > 0 ? " و" + s.optInt("learn_total") + " دورة" : "");
         else st = "⏳ بانتظار أول جلب";
         t.addView(oneLine(text(this, st, 12, err.isEmpty() ? MUTED : RED, false)));
+        if (s.optInt("repo") == 1) t.addView(oneLine(text(this, "🗄 في المستودع: " + str(s, "repo_why"), 11, ORANGE, false)));
+        TextView pf = text(this, "📊 الأداء", 11, PRIMARY, true);
+        pf.setPadding(0, dp(this, 2), 0, dp(this, 2));
+        pf.setOnClickListener(v -> sourcePerf(s.optLong("id")));
+        t.addView(pf);
         int rej = s.optInt("rejected"), tot = s.optInt("total");
         if (rej > 0) {
             int pct = Math.round(100f * rej / Math.max(1, rej + tot));

@@ -245,6 +245,89 @@ def site(url):
     return posts, len(cands)
 
 
+# ---------- 3.10.10: قارئ job.sy (أرقام الإعلانات متسلسلة) ----------
+JOBSY_LABELS = ["Job ID", "Job Title", "To work for", "Country", "City", "Field of Work", "Job Type", "Military service",
+                "Minimum Education Level", "Responsibilities", "Qualifications", "Specific Vacancy Requirements",
+                "Salary and Benefits", "About us", "Required employees number", "Posted On", "Expiry Date", "CV Language"]
+JOBSY_SEED = 52688   # رقم إعلان حقيقي (30 تشرين الثاني 2026) كنقطة بداية إن لم توجد حالة محفوظة
+
+
+def jobsy_fields(page):
+    txt = to_text(page)
+    lines = [ln.strip() for ln in txt.split("\n") if ln.strip()]
+    f, cur = {}, None
+    for ln in lines:
+        lab = next((L for L in JOBSY_LABELS if ln.rstrip(" :").lower() == L.lower() or ln.lower().startswith(L.lower() + ":")), None)
+        if lab:
+            cur = lab
+            rest = ln[len(lab):].lstrip(" :").strip()
+            f[cur] = rest
+            continue
+        if cur:
+            f[cur] = (f[cur] + "\n" + ln).strip() if f[cur] else ln
+            if cur not in ("Responsibilities", "Qualifications", "Specific Vacancy Requirements", "Salary and Benefits", "About us") and "\n" in f[cur]:
+                f[cur] = f[cur].split("\n")[0]
+    return f
+
+
+def jobsy_date(v):
+    v = (v or "").strip()
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(v, fmt).strftime("%Y-%m-%d")
+        except Exception:  # noqa
+            pass
+    return ""
+
+
+def jobsy(src):
+    """يقرأ الإعلانات الجديدة بالترتيب: من آخر رقم محفوظ حتى 10 أرقام فارغة متتالية (60 صفحة كحد أقصى في الجولة)."""
+    try:
+        st = json.loads(src.get("state") or "{}")
+    except Exception:  # noqa
+        st = {}
+    nxt = int(st.get("next") or 0) or (JOBSY_SEED - 300)
+    posts, misses, fetched, last_found = [], 0, 0, int(st.get("last") or 0)
+    i = nxt
+    while fetched < 60 and misses < 10:
+        url = f"https://www.job.sy/company/vacancy/view.php?id={i}"
+        fetched += 1
+        try:
+            _, page = http(url, timeout=25)
+            f = jobsy_fields(page)
+        except Exception as e:  # noqa
+            f = {}
+            if "404" not in str(e):
+                log("   job.sy:", i, e)
+        title = (f.get("Job Title") or "").strip()
+        if not title:
+            misses += 1
+            i += 1
+            time.sleep(0.6)
+            continue
+        misses, last_found = 0, i
+        org, city, country = f.get("To work for", ""), f.get("City", ""), f.get("Country", "")
+        body = [title, f"الجهة: {org}" if org else "", f"المكان: {city}{'، ' + country if country else ''}" if city or country else "",
+                f"المجال: {f.get('Field of Work', '')}" if f.get("Field of Work") else "", f"نوع العمل: {f.get('Job Type', '')}" if f.get("Job Type") else "",
+                f"المؤهل الأدنى: {f.get('Minimum Education Level', '')}" if f.get("Minimum Education Level") else ""]
+        for k, ar in (("Responsibilities", "المسؤوليات"), ("Qualifications", "المؤهلات"), ("Specific Vacancy Requirements", "متطلبات خاصة"), ("Salary and Benefits", "الراتب والمزايا")):
+            if f.get(k):
+                body.append(f"\n{ar}:\n{f[k]}")
+        dl = jobsy_date(f.get("Expiry Date", ""))
+        if f.get("Expiry Date"):
+            body.append(f"\nآخر موعد للتقديم: {dl or f['Expiry Date']}")
+        apply = f"https://www.job.sy/jobseeker/application/apply.php?id={i}"
+        body.append(f"\n📝 التقديم عبر الموقع: {apply}")
+        posts.append({"url": url, "title": title, "text": "\n".join(x for x in body if x)[:4000], "date": int(time.time() * 1000),
+                      "links": [apply, url], "deadline": dl, "org": org})
+        i += 1
+        time.sleep(0.8)
+    # التالي: بعد آخر إعلان موجود (الأرقام الفارغة في الطرف قد تكون إعلانات لم تُنشر بعد)
+    new_next = (last_found + 1) if misses >= 10 and last_found else i
+    state = json.dumps({"next": max(new_next, nxt), "last": last_found, "at": int(time.time())})
+    return posts, state
+
+
 # ---------- روابط مختصرة (lnkd.in …) ----------
 def resolve(url):
     try:
@@ -332,6 +415,10 @@ def main():
                 posts = reliefweb(value)
             elif kind == "rss":
                 posts = rss(value)
+            elif kind == "site" and "job.sy" in value:
+                posts, jstate = jobsy(s)
+                api("/report", {"id": sid, "ok": True, "count": 0, "state": jstate})
+                log(f"🌐 job.sy: {len(posts)} إعلان • {jstate}")
             elif kind == "site":
                 posts, _ = site(value)
             else:
