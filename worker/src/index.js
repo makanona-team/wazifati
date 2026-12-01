@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '3.10.6';
+const VERSION = '3.10.7';
 // 3.10.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -151,6 +151,11 @@ export default {
       return res;
     }
     return stub.fetch(req);
+  },
+  // 3.10.7: منبّه Cloudflare كل 10 دقائق
+  async scheduled(event, env, ctx) {
+    const stub = env.DB.get(env.DB.idFromName('main'));
+    ctx.waitUntil(stub.fetch('https://do/cron/tick', { method: 'POST', headers: { 'X-Key': env.INGEST_KEY || '', 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {}));
   },
 };
 
@@ -448,8 +453,11 @@ export class Db {
     return { iv, pr, why: c.iv !== 'auto' ? 'يدوي' : `تلقائي: المتوقع ${pr}%` };
   }
   /** يسأله الجالب في بداية كل جولة: هل حان دوري؟ */
-  rqGate(fast) {
+  rqGate(fast, ev) {
     const c = this.rqCfg(), f = this.fastIv(), now = Date.now();
+    // 3.10.7: آخر جولة فعلية (لكشف توقف جدولة GitHub) + مصدر تشغيلها
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, fast ? 'rq_seen_f' : 'rq_seen_h', String(now));
+    this.evAdd('run_' + (fast ? 'f' : 'h'), ev === 'schedule' ? 'gh' : ev === 'workflow_dispatch' ? 'disp' : ev || '?');
     // إشعار عند تغيّر الفترة التلقائية
     const prev = (this.one(`SELECT v FROM meta WHERE k='fast_iv'`) || {}).v;
     if (prev !== String(f.iv)) {
@@ -463,6 +471,36 @@ export class Db {
     if (now - last < f.iv * 60e3 - 90e3) return json({ fast: false, scrape: true, iv: f.iv, why: `الدور بعد ${Math.ceil((last + f.iv * 60e3 - now) / 60e3)} دقيقة` });
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('fast_last',?)`, String(now));
     return json({ fast: true, scrape: true, iv: f.iv });
+  }
+  /** 3.10.7: منبّه Cloudflare (Cron كل 10 دقائق): يشغّل جولات GitHub بنفسه لأن جدولة GitHub تتأخر أو تُهمل */
+  async cronTick() {
+    const c = this.rqCfg(), now = Date.now(), M = 60e3;
+    const g = k => +((this.one(`SELECT v FROM meta WHERE k=?`, k) || {}).v || 0);
+    const set = (k, v) => this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, k, String(v));
+    const out = { frozen: !!c.frozen, stopped: !!c.stopped };
+    if (c.frozen || c.stopped) return out;
+    const seenH = g('rq_seen_h'), seenF = g('rq_seen_f'), dH = g('cron_disp_h'), dF = g('cron_disp_f');
+    // الساعي: إن لم تبدأ جولة ساعية منذ 55 دقيقة
+    if (now - seenH > 55 * M && now - dH > 55 * M) {
+      out.h = await this.ghDispatch('scrape.yml');
+      if (out.h === 'started') { set('cron_disp_h', now); this.evAdd('cron_disp', 'h'); }
+    } else {
+      // السريع: حسب الفترة التلقائية/اليدوية
+      const f = this.fastIv();
+      if (f.iv && f.iv < 60 && now - Math.max(seenF, g('fast_last')) >= f.iv * M - 90e3 && now - dF >= f.iv * M - 90e3 && now - seenH > 8 * M && now - dH > 8 * M) {
+        out.f = await this.ghDispatch('scrape-fast.yml');
+        if (out.f === 'started') { set('cron_disp_f', now); this.evAdd('cron_disp', 'f'); }
+      }
+    }
+    // تنبيه التوقف: لا جولة منذ 70 دقيقة
+    const last = Math.max(seenH, seenF);
+    if (last && now - last > 70 * M && now - g('stall_note') > 6 * 60 * M) {
+      set('stall_note', now);
+      this.ctx.waitUntil(this.notifyAdmins(`⚠️ لا توجد جولة جلب منذ ${Math.round((now - last) / M)} دقيقة.` + (this.env.GH_TOKEN
+        ? (out.h === 'queued' || out.f === 'queued' ? '\nتعذّر تشغيلها من منبّه Cloudflare — تحقق من صلاحية مفتاح GH_TOKEN (Actions: Read and write).' : '\nمنبّه Cloudflare طلب التشغيل؛ قد تكون GitHub مزدحمة.')
+        : '\nأضف مفتاح GH_TOKEN في إعدادات الخادم ليشغّلها منبّه Cloudflare تلقائياً.')));
+    }
+    return out;
   }
   rqSet(patch) {
     const cur = this.rqCfg(); const v = { mode: cur.mode, fastOff: cur.fastOff, freezeUntil: cur.freezeUntil, auto: cur.auto, ecoUntil: cur.ecoUntil, iv: cur.iv, stopped: cur.stopped, ...patch };
@@ -577,7 +615,8 @@ export class Db {
         if (p === '/tg/secret') { this.run(`INSERT OR REPLACE INTO tg_secret(k,v,at) VALUES(?,?,?)`, String(b.k || 'session'), String(b.v || ''), Date.now()); return json({ ok: true }); }
         if (p === '/tg/status') return this.tgStatus(b);
         if (p === '/tg/rdr/pool') return this.rdrPool();
-        if (p === '/tg/rq') return this.rqGate(url.searchParams.get('fast') === '1');
+        if (p === '/tg/rq') return this.rqGate(url.searchParams.get('fast') === '1', url.searchParams.get('ev') || '');
+        if (p === '/cron/tick') return json(await this.cronTick());
         if (p === '/tg/rdr/report') return this.rdrReport(b);
         if (p === '/tg/rdr/login' && req.method === 'GET') return this.rdrLoginGet(url.searchParams.get('k') || '');
         if (p === '/tg/rdr/login') return this.rdrLoginStep(b);
@@ -1049,6 +1088,9 @@ export class Db {
       const c = this.rqCfg(), rd = this.readsToday(), eff = this.readsEff(), pct = Math.round(100 * eff / 5e6);
       const cf = this._cf && this._cf.d === this.utcDay() ? this._cf : null;
       const subs = this.evBy('rs', 1).slice(0, 7);
+      const runs = k => this.evBy(k, 1).reduce((a, x) => a + x.n, 0), cd = Object.fromEntries(this.evBy('cron_disp', 1).map(x => [x.v, x.n]));
+      const lastRun = Math.max(+((this.one(`SELECT v FROM meta WHERE k='rq_seen_h'`) || {}).v || 0), +((this.one(`SELECT v FROM meta WHERE k='rq_seen_f'`) || {}).v || 0));
+      const runLine = `\n\n🛰 الجولات اليوم: ساعية ${runs('run_h')} • سريعة ${runs('run_f')} — منها بمنبّه Cloudflare: ${(cd.h || 0) + (cd.f || 0)}${this.env.GH_TOKEN ? '' : ' (⚠️ أضف GH_TOKEN لتفعيله)'}\n🕒 آخر جولة: ${lastRun ? new Date(lastRun + 3 * 3600e3).toISOString().slice(11, 16) : '—'}`;
       const by = this.evBy('rr', 1), tot = by.reduce((a, x) => a + x.n, 0) || 1;
       const days = this.q(`SELECT day, SUM(n) n FROM ev WHERE k='rr' AND day>? GROUP BY day ORDER BY day DESC`, this.dayDm(7));
       const hm = t => new Date(t + 3 * H).toISOString().slice(11, 16);
@@ -1057,7 +1099,7 @@ export class Db {
         (cf ? `📡 رقم Cloudflare: ${(cf.n / 1e6).toFixed(2)} م • عدّادنا: ${(rd.n / 1e6).toFixed(2)} م` : this.env.CF_API_TOKEN ? `⚠️ تعذّر رقم Cloudflare: ${(this._cf || {}).err || '…'}` : `ℹ️ العدّاد التقريبي (لرقم Cloudflare الدقيق أضف مفتاح التحليلات)`) +
         `\n\nحسب الجزء (اليوم):\n` +
         (by.map(x => `• ${this.readTagName(x.v)}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'} (${Math.round(100 * x.n / tot)}%)`).join('\n') || 'لا قراءات مسجّلة بعد.') +
-        (subs.length ? '\n\n🔬 أعلى العمليات:\n' + subs.map(x => `• ${x.v}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'}`).join('\n') : '') +
+        runLine + (subs.length ? '\n\n🔬 أعلى العمليات:\n' + subs.map(x => `• ${x.v}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'}`).join('\n') : '') +
         (days.length > 1 ? '\n\nآخر الأيام:\n' + days.map(d => `• ${d.day.slice(5)}: ${(d.n / 1e6).toFixed(2)} م`).join('\n') : '') +
         `\n\nالمتوقع لنهاية اليوم: ${this.readsProj()}%\nالوضع: ${c.stopped ? '⛔ متوقف يدوياً حتى تضغط «تشغيل»' : c.frozen ? `🧊 مجمّد حتى ${hm(c.freezeUntil)}` : c.eco ? '🟡 اقتصادي' + (c.mode !== 'eco' && c.ecoUntil > now ? ' (تلقائي حتى 3:00)' : '') : '🟢 عادي'}\n⏱ الجلب السريع الآن: ${(() => { const f = this.fastIv(); return (f.iv ? (f.iv >= 60 ? 'كل ساعة (الساعي فقط)' : 'كل ' + f.iv + ' دقيقة') : 'متوقف') + ' (' + f.why + ')'; })()}\nالجدول التلقائي: أقل من 40% ← 10 د • 40–60% ← 20 • 60–75% ← 30 • 75–90% ← 60 • 90%+ ← توقف\nالحماية التلقائية عند 80%: ${c.auto ? '✅ مفعّلة' : '⬜ معطّلة'}\n\n` +
         `🟡 الاقتصادي: يوقف الجلب السريع والبحث التلقائي عن الملفات، والنشر في القناة كل 10 دقائق بدل 3، ومهام المكتبة كل 8 ساعات.\n🧊 التجميد: يوقف الجلب ومهام المكتبة والنشر في القناة كلياً للمدة المختارة؛ التطبيق والبوت يبقيان يعملان.\n\nتحذير عند 50% • 🟡 اقتصادي تلقائي عند 70% • ⏱ جلب ساعي وقناة كل 30 دقيقة عند 80% • 🧊 تجميد عند 90% حتى 3:00 فجراً.`;

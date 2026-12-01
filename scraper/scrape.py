@@ -290,7 +290,8 @@ def main():
         sys.exit(1)
     fast = os.environ.get("WZ_FAST") == "1"   # الجلب السريع كل 10 دقائق: القنوات العامة والمواقع فقط
     try:   # 3.9.4: حماية القراءات من البوت (اقتصادي / تجميد / إيقاف الجلب السريع)
-        rq = api("/tg/rq?fast=1" if fast else "/tg/rq")
+        _ev = os.environ.get("GITHUB_EVENT_NAME", "")
+        rq = api(("/tg/rq?fast=1&ev=" if fast else "/tg/rq?ev=") + _ev)
         if fast and not rq.get("fast", True):
             log(f"⏸ الجلب السريع: ليس دوره الآن ({rq.get('why', '')})")
             return
