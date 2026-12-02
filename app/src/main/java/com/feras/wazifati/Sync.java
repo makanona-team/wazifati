@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.HashSet;
 import java.util.Set;
 
 /** المزامنة مع الخادم: الحساب، الإعدادات، الفرص، التصحيحات، الإعلانات، والإشعارات. */
@@ -360,36 +361,101 @@ public final class Sync {
         List<Store.Job> jobs = Store.get(c).byIds(queue);
         Store.Filter f = Store.Filter.of(c);
         Match.Profile prof = Store.bool(c, "cv_notify") ? Match.profile(c) : null;
-        int thr = Math.max(60, Store.intv(c, "cv_threshold"));   // 4.0.1: السيرة وحدها لا تكفي تحت 60%
+        int thr = Math.max(70, Store.intv(c, "cv_threshold"));   // 4.0.8: السيرة وحدها لا تكفي تحت 70%
         int gender = Store.intv(c, "gender_v");   // 1 ذكر • 2 أنثى • 3/0 غير محدد
         boolean train = Store.bool(c, "notify_training");
         Set<String> hidden = Store.set(c, "hidden");
+        Set<String> mySpecs = new HashSet<>(Store.set(c, "specs"));
+        mySpecs.remove("other"); mySpecs.remove("tender"); mySpecs.remove("training");
+        Set<String> myGovs = Store.set(c, "govs");
+        java.util.Map<String, Integer> nopeW = nopeWords(c);
         ArrayList<Store.Job> ok = new ArrayList<>();
         java.util.HashMap<Long, String> why = new java.util.HashMap<>();
-        int[] skip = new int[5];   // بلا مسمى • تدريب • جنس • محافظة • لا تطابق
+        // بلا مسمى • تدريب • جنس • محافظة • لا تطابق • خارج الاهتمامات • اختصاص ضعيف • إعلان عام • خارج سوريا • تعلّم «لا تناسبني»
+        int[] skip = new int[10];
         List<Search.Query> sq = savedQueries(c);
         for (Store.Job j : jobs) {
             if (Store.expired(j) || (j.doubt == 1 && Store.bool(c, "hide_doubt")) || hidden.contains(String.valueOf(j.id))) continue;
             if (j.untitled == 1 || j.cancelled()) { skip[0]++; continue; }                       // لا إشعار لإعلان بلا مسمى
             if (j.training() && !train) { skip[1]++; continue; }                 // التدريبات بمفتاح مستقل
             if ((gender == 1 && j.hasFlag("f")) || (gender == 2 && j.hasFlag("m"))) { skip[2]++; continue; }
-            if (!f.matchGov(j)) { skip[3]++; continue; }                         // المحافظة شرط أساسي
+            Set<String> jg = csvSet(j.govs);
+            // 4.0.8: خارج سوريا لا يُرسل إلا لمن اختار «خارج سوريا» صراحةً
+            if (jg.contains("abroad") && !myGovs.contains("abroad")) { skip[8]++; continue; }
+            boolean govKnown = !(jg.isEmpty() || jg.contains("unknown") || jg.contains(""));
+            boolean govOk = myGovs.isEmpty() || jg.contains("all") || jg.contains("remote") || intersects(myGovs, jg);
+            if (govKnown && !govOk) { skip[3]++; continue; }                  // المحافظة شرط أساسي
+            if (nopeHit(j, nopeW)) { skip[9]++; continue; }                  // تعلّم من «لا تناسبني»
+            // 4.0.8: الاهتمامات أولاً وبصرامة: اختصاص حقيقي من المسمى، لا «غير مصنّف» ولا إعلان عام
+            Set<String> js = csvSet(j.specs);
+            js.remove("other"); js.remove("");
+            boolean specHit = !mySpecs.isEmpty() && intersects(mySpecs, js);
             String r = null;
-            if (f.match(j)) r = f.hasSpecs() ? "🎯" : "📍";
-            else if (prof != null) { int pct = Match.score(c, j, prof).pct; if (pct >= thr) r = "📄" + pct + "%"; }
+            if (specHit && js.size() > 3) { skip[7]++; specHit = false; }
+            else if (specHit && j.hasFlag("sw")) { skip[6]++; specHit = false; }
+            if (specHit) r = "🎯";
+            int pct = 0;
+            if (r == null && prof != null && govKnown) { pct = Match.score(c, j, prof).pct; if (pct >= thr) r = "📄" + pct + "%"; }
             if (r == null && savedHit(j, sq)) r = "🔎";
-            if (r == null) { skip[4]++; continue; }
+            if (r == null) { skip[mySpecs.isEmpty() ? 4 : 5]++; continue; }
+            if (!govKnown && !specHit && !r.equals("🔎")) { skip[3]++; continue; }   // «غير محدد» فقط مع اختصاص مطابق
             why.put(j.id, r); ok.add(j);
         }
         sp.edit().putString("queue", "").apply();
         try {   // إحصاءات الإشعارات (للأدمن)
             int sent = ok.size(), cv = 0, spec = 0, saved = 0;
             for (String r : why.values()) { if (r.startsWith("📄")) cv++; else if (r.equals("🔎")) saved++; else spec++; }
-            if (sent + skip[0] + skip[1] + skip[2] + skip[3] > 0)
+            int sk = 0; for (int x : skip) sk += x;
+            if (sent + sk > 0)
                 ev(new org.json.JSONObject().put("k", "notif").put("sent", sent).put("spec", spec).put("cv", cv).put("saved", saved)
-                        .put("s_untitled", skip[0]).put("s_train", skip[1]).put("s_gender", skip[2]).put("s_gov", skip[3]));
+                        .put("s_untitled", skip[0]).put("s_train", skip[1]).put("s_gender", skip[2]).put("s_gov", skip[3])
+                        .put("s_nospec", skip[4] + skip[5]).put("s_weak", skip[6]).put("s_wide", skip[7]).put("s_abroad", skip[8]).put("s_learn", skip[9]));
         } catch (Exception ignored) { }
         if (!ok.isEmpty()) notifyJobs(c, ok, daily, why);
+    }
+
+    static Set<String> csvSet(String csv) {
+        HashSet<String> out = new HashSet<>();
+        if (csv != null) for (String x : csv.split(",")) { x = x.trim(); if (!x.isEmpty()) out.add(x); }
+        return out;
+    }
+
+    static boolean intersects(Set<String> a, Set<String> b) { for (String x : b) if (a.contains(x)) return true; return false; }
+
+    /** 4.0.8: كلمات مسمّيات الفرص التي ضغط عليها «لا تناسبني» (كلمة ← عدد المرات). */
+    static java.util.Map<String, Integer> nopeWords(Context c) {
+        java.util.HashMap<String, Integer> m = new java.util.HashMap<>();
+        for (String e : Store.p(c).getString("nope_words", "").split(",")) {
+            int k = e.lastIndexOf(':');
+            if (k > 0) try { m.put(e.substring(0, k), Integer.parseInt(e.substring(k + 1))); } catch (Exception ignored) { }
+        }
+        return m;
+    }
+
+    static final java.util.List<String> NOPE_STOP = java.util.Arrays.asList("مسؤول", "مساعد", "مدير", "منسق", "مشرف", "موظف", "officer", "assistant", "manager", "senior", "junior", "coordinator", "syria", "سوريا", "سوريه", "اعلان", "وظيفه", "فرصه", "مطلوب", "field", "project");
+
+    static List<String> titleWords(Store.Job j) {
+        ArrayList<String> out = new ArrayList<>();
+        for (String x : Search.norm(j.title == null ? "" : j.title).split("[^\\p{L}\\p{N}]+"))
+            if (x.length() >= 4 && !NOPE_STOP.contains(x) && !out.contains(x)) out.add(x);
+        return out;
+    }
+
+    /** كلمة في المسمى رُفضت مرتين أو أكثر ← لا إشعار لما يشبهها. */
+    static boolean nopeHit(Store.Job j, java.util.Map<String, Integer> m) {
+        if (m.isEmpty()) return false;
+        for (String w : titleWords(j)) { Integer n = m.get(w); if (n != null && n >= 2) return true; }
+        return false;
+    }
+
+    static void learnNope(Context c, List<Store.Job> jobs) {
+        java.util.Map<String, Integer> m = nopeWords(c);
+        for (Store.Job j : jobs) for (String w : titleWords(j)) m.put(w, (m.containsKey(w) ? m.get(w) : 0) + 1);
+        ArrayList<java.util.Map.Entry<String, Integer>> l = new ArrayList<>(m.entrySet());
+        java.util.Collections.sort(l, (a, b) -> b.getValue() - a.getValue());
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.min(300, l.size()); i++) { if (sb.length() > 0) sb.append(','); sb.append(l.get(i).getKey().replace(",", "").replace(":", "")).append(':').append(l.get(i).getValue()); }
+        Store.p(c).edit().putString("nope_words", sb.toString()).apply();
     }
 
     static List<Search.Query> savedQueries(Context c) {

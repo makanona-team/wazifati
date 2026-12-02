@@ -3497,7 +3497,13 @@ public class MainActivity extends Activity {
     private View notifyCard() {
         LinearLayout c = card(this);
         c.addView(text(this, "🔔 الإشعارات", 16, TEXT, true));
-        c.addView(switchRow("إشعار بالفرص الجديدة المطابقة لفلتري", "notify"));
+        c.addView(switchRow("إشعار بالفرص الجديدة المطابقة لاهتماماتي", "notify"));
+        {   // 4.0.8: الإشعار فقط لاختصاصات «اهتماماتي»
+            Set<String> ms = new java.util.HashSet<>(Store.set(this, "specs"));
+            ms.remove("other"); ms.remove("tender"); ms.remove("training");
+            c.addView(text(this, ms.isEmpty() ? "⚠️ لم تختر اختصاصات في «اهتماماتي» — لن تصلك إشعارات إلا من سيرتك (70%+) أو بحثك المحفوظ"
+                    : "يصلك إشعار فقط لفرصة اختصاصها في مسمّاها من اهتماماتك، أو تطابق سيرتك 70%+", 12, MUTED, false));
+        }
         c.addView(switchRow("⏰ تذكير قبل يوم من إغلاق الفرص المحفوظة", "remind"));
         c.addView(switchRow("📑 إشعار بالمناقصات الجديدة (حسب فلتر المناقصات)", "t_notify"));
 

@@ -38,6 +38,7 @@ public class NotifReceiver extends BroadcastReceiver {
         int n = 0;
         for (String id : ids.split(",")) if (!id.isEmpty() && hidden.add(id)) n++;
         Store.p(c).edit().putString("hidden", String.join(",", hidden)).putLong("prefs_updated", System.currentTimeMillis()).apply();
+        try { Sync.learnNope(c, Store.get(c).byIds(new LinkedHashSet<>(java.util.Arrays.asList(ids.split(","))))); } catch (Exception ignored) { }   // 4.0.8: يتعلّم
         NotificationManager nm = c.getSystemService(NotificationManager.class);
         if (nm != null) nm.cancel(nid);
         try {

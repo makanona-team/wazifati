@@ -33,7 +33,7 @@ export const SPECS = [
   ['logistics', 'مشتريات ولوجستيك ومستودعات', ['مشتريات', 'شحن', 'شحن بحري', 'freight', 'shipping', 'تخليص جمركي', 'مخلص جمركي', 'customs clearance', 'لوجست', 'مستودع', 'امين مستودع', 'سلسله التوريد', 'توريد', 'نقل وشحن', 'procurement', 'logistic', 'supply chain', 'warehouse', 'storekeeper', 'store keeper', 'fleet', 'purchas', 'inventory']],
   ['meal', 'متابعة وتقييم MEAL', ['متابعه وتقييم', 'المتابعه والتقييم', 'رصد وتقييم', 'مساءله', 'جوده البرامج', 'meal', 'm&e', 'm & e', 'monitoring', 'evaluation', 'accountability', 'cfm', 'information management', 'ادارة المعلومات', 'جمع بيانات', 'enumerator', 'تحليل بيانات', 'data analyst', 'data collector', 'tpm', 'third party monitoring']],
   ['protection', 'حماية وإدارة حالة', ['حمايه', 'حمايه الطفل', 'العنف القايم', 'اداره الحاله', 'دعم نفسي', 'نفسي اجتماعي', 'اخصايي اجتماعي', 'protection', 'child protection', 'gbv', 'case manag', 'psychosocial', 'pss', 'mhpss', 'social worker', 'safeguarding', 'legal aid', 'gender']],
-  ['health', 'صحة وتغذية', ['طبيب', 'طبيبه', 'ممرض', 'ممرضه', 'تمريض', 'قابله', 'صيدل', 'مخبر', 'اشعه', 'تخدير', 'صحه', 'صحي', 'تغذيه', 'مشفي', 'مستشفي', 'مستوصف', 'عياده', 'اسعاف', 'جراح', 'doctor', 'physician', 'nurse', 'midwi', 'pharmac', 'laborator', 'radiolog', 'health', 'medical', 'nutrition', 'clinic', 'hospital', 'anesthe', 'surgeon', 'paramedic', 'dentist', 'طب اسنان', 'epidemiolog', 'vaccin', 'لقاح']],
+  ['health', 'صحة وتغذية', ['طبيب', 'طبيبه', 'صيادل', 'ممرض', 'ممرضه', 'تمريض', 'قابله', 'صيدل', 'مخبر', 'اشعه', 'تخدير', 'صحه', 'صحي', 'تغذيه', 'مشفي', 'مستشفي', 'مستوصف', 'عياده', 'اسعاف', 'جراح', 'doctor', 'physician', 'nurse', 'midwi', 'pharmac', 'laborator', 'radiolog', 'health', 'medical', 'nutrition', 'clinic', 'hospital', 'anesthe', 'surgeon', 'paramedic', 'dentist', 'طب اسنان', 'epidemiolog', 'vaccin', 'لقاح']],
   ['wash', 'مياه وإصحاح WASH', ['مياه', 'اصحاح', 'صرف صحي', 'نظافه', 'wash', 'water', 'sanitation', 'hygiene']],
   ['livelihoods', 'سبل عيش وأمن غذائي وزراعة', ['سبل العيش', 'سبل عيش', 'امن غذايي', 'زراع', 'بيطر', 'ثروه حيوانيه', 'مهندس زراعي', 'livelihood', 'food security', 'fsl', 'agricultur', 'agronom', 'veterinar', 'livestock', 'cash transfer', 'cash assistance', 'cva', 'economic recovery', 'early recovery', 'small business', 'تمكين اقتصادي']],
   ['education', 'تعليم', ['تعليم', 'معلم', 'مدرس', 'مدرسه', 'تربوي', 'روضه', 'مرشد نفسي', 'teacher', 'education', 'tutor', 'school', 'learning', 'instructor', 'facilitator', 'ميسر', 'محو اميه']],
@@ -71,7 +71,9 @@ const NES = rx(['شمال شرق سوريا', 'شمال شرقي سوريا', '�
 const NWS = rx(['شمال غرب سوريا', 'شمال غربي سوريا', 'north west syria', 'northwest syria', 'north-west syria', 'nws$', 'nw syria']);
 const ALL_SYRIA = rx(['جميع المحافظات', 'كافه المحافظات', 'كل المحافظات', 'all governorates', 'various locations', 'multiple locations', 'جميع المناطق السوريه']);
 const REMOTE = rx(['عن بعد', 'من المنزل', 'اونلاين', 'remote', 'work from home', 'online', 'freelance', 'فري لانس', 'عمل حر']);
-const ABROAD = rx(['غازي عنتاب', 'عنتاب', 'gaziantep', 'antep', 'تركيا', 'turkey', 'türkiye', 'turkiye', 'istanbul', 'اسطنبول', 'هاتاي', 'hatay', 'اورفا', 'urfa', 'اربيل', 'erbil', 'العراق', 'iraq', 'amman', 'الاردن', 'jordan', 'لبنان', 'lebanon', 'بيروت', 'beirut', 'السعوديه', 'saudi', 'الامارات', 'دبي', 'dubai', 'uae', 'قطر', 'qatar', 'الكويت', 'kuwait', 'المانيا', 'germany', 'europe', 'اوروبا', 'مصر', 'egypt']);
+const ABROAD = rx(['غازي عنتاب', 'عنتاب', 'gaziantep', 'antep', 'تركيا', 'turkey', 'türkiye', 'turkiye', 'istanbul', 'اسطنبول', 'هاتاي', 'hatay', 'اورفا', 'urfa', 'اربيل', 'erbil', 'العراق', 'iraq', 'amman', 'الاردن', 'jordan', 'لبنان', 'lebanon', 'بيروت', 'beirut', 'السعوديه', 'saudi', 'الامارات', 'دبي', 'dubai', 'uae', 'قطر', 'qatar', 'الكويت', 'kuwait', 'المانيا', 'germany', 'europe', 'اوروبا', 'مصر', 'egypt',
+  // 4.0.24: العراق والأردن ولبنان بمدنها (مثال: استمارة صيادلة ذي قار)
+  'ذي قار', 'ذيقار', 'thi qar', 'thiqar', 'الناصريه', 'nasiriyah', 'بغداد', 'baghdad', 'البصره', 'basra', 'الموصل', 'mosul', 'كركوك', 'kirkuk', 'النجف', 'najaf', 'كربلاء', 'كربلا', 'karbala', 'السليمانيه', 'sulaymaniyah', 'دهوك', 'duhok', 'الانبار', 'anbar', 'ميسان', 'الديوانيه', 'بابل', 'نينوي', 'ninewa', 'اقليم كردستان', 'kurdistan region', 'krg', 'اربد', 'irbid', 'الزرقاء', 'zarqa', 'المفرق', 'mafraq', 'الزعتري', 'zaatari', 'البقاع', 'bekaa', 'عكار', 'akkar', 'sidon']);
 
 // ===== نوع الجهة =====
 const UN = rx(['الامم المتحده', 'unicef', 'يونيسف', 'اليونيسف', 'unhcr', 'المفوضيه الساميه', 'wfp', 'برنامج الاغذيه', 'undp', 'unfpa', 'who', 'world health organization', 'منظمه الصحه العالميه', 'iom', 'المنظمه الدوليه للهجره', 'ocha', 'unops', 'fao', 'الفاو', 'unrwa', 'الاونروا', 'un-habitat', 'unhabitat', 'unesco', 'unmas', 'united nations', 'ohchr', 'undss', 'un women', 'ilo', 'منظمه العمل الدوليه']);
@@ -280,6 +282,8 @@ export function classify(text, opts = {}) {
   let specs = SPECS.filter(s => s.re.test(titleN)).map(s => s.id);
   // 3.9: كلمات تعلّمها المصنِّف من تصحيحات الأدمن (كلمة في المسمى ← اختصاص)
   for (const [w, sp] of opts.learned || []) if (titleN.includes(' ' + w + ' ') && !specs.includes(sp)) specs.push(sp);
+  // 4.0.24: اختصاص مأخوذ من نص الإعلان لا من المسمى = «ضعيف» (لا يكفي وحده للإشعار)
+  const weak = !specs.length;
   if (!specs.length) specs = SPECS.filter(s => s.re.test(head)).map(s => s.id).slice(0, 3);
   else if (!specs.includes('oil') && SPECS.find(s => s.id === 'oil').re.test(head)) specs.push('oil');
   if (TENDER.test(head)) specs = ['tender'];
@@ -315,6 +319,7 @@ export function classify(text, opts = {}) {
     title: title || 'فرصة عمل',
     org,
     specs,
+    weak: weak && !untitled && specs[0] !== 'tender' && specs[0] !== 'other',
     govs,
     sector,
     deadline: opts.deadline || findDeadline(raw, now),

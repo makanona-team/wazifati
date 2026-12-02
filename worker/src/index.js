@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.23';
+const VERSION = '4.0.24';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -622,7 +622,7 @@ export class Db {
         if (b.k === 'applied') this.evAdd('applied');
         if (b.k === 'lib') this.evAdd('lib_click', String(b.sec || '').slice(0, 30));
         // 4.0.8: إحصاءات إشعارات التطبيق (أعداد فقط)
-        if (b.k === 'notif') for (const x of ['sent', 'spec', 'cv', 'saved', 's_untitled', 's_train', 's_gender', 's_gov']) { const n = Math.min(500, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', x, n); }
+        if (b.k === 'notif') for (const x of ['sent', 'spec', 'cv', 'saved', 's_untitled', 's_train', 's_gender', 's_gov', 's_nospec', 's_weak', 's_wide', 's_abroad', 's_learn']) { const n = Math.min(500, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', x, n); }
         if (b.k === 'notif_nope') { this.evAdd('nt', 'nope_clicks'); for (const x of ['n', 'spec', 'cv', 'saved', 'gov']) { const n = Math.min(100, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', 'nope_' + x, n); } }
         if (b.k === 'gender') this.evAdd('gender', String(+b.v || 0));
         // 4.0.13: إشعار لكل فرصة: الفتح والحفظ
@@ -1251,8 +1251,8 @@ export class Db {
       const g = Object.fromEntries(this.evBy('gender', 3650).map(x => [x.v, x.n]));
       const sent = m.sent || 0, nope = m.nope_n || 0, pc = x => sent ? Math.round(100 * (x || 0) / sent) + '%' : '—';
       text = `🔔 إشعارات الفرص — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n📨 أُرسل: ${sent} فرصة في الإشعارات\n` +
-        `• 🎯 اختصاصه: ${m.spec || 0} (${pc(m.spec)})\n• 📄 سيرته 60%+: ${m.cv || 0} (${pc(m.cv)})\n• 🔎 بحث محفوظ: ${m.saved || 0} (${pc(m.saved)})\n\n` +
-        `🚫 استُبعد قبل الإرسال:\n• بلا مسمى: ${m.s_untitled || 0}\n• تدريبات (المفتاح معطّل): ${m.s_train || 0}\n• موجّه للجنس الآخر: ${m.s_gender || 0}\n• خارج محافظاته: ${m.s_gov || 0}\n\n` +
+        `• 🎯 اختصاصه: ${m.spec || 0} (${pc(m.spec)})\n• 📄 سيرته 70%+: ${m.cv || 0} (${pc(m.cv)})\n• 🔎 بحث محفوظ: ${m.saved || 0} (${pc(m.saved)})\n\n` +
+        `🚫 استُبعد قبل الإرسال:\n• بلا مسمى: ${m.s_untitled || 0}\n• تدريبات (المفتاح معطّل): ${m.s_train || 0}\n• موجّه للجنس الآخر: ${m.s_gender || 0}\n• خارج محافظاته: ${m.s_gov || 0}\n• خارج اهتماماته: ${m.s_nospec || 0}\n• اختصاص من النص لا من المسمى: ${m.s_weak || 0}\n• إعلان عام (+3 اختصاصات): ${m.s_wide || 0}\n• خارج سوريا: ${m.s_abroad || 0}\n• تعلّم من «لا تناسبني»: ${m.s_learn || 0}\n\n` +
         `🔔 ظهرت كإشعار مستقل: ${m.shown || 0} (في ${m.batches || 0} دفعة) • في «و X أخرى»: ${m.more || 0}\n👆 فُتحت من الإشعار: ${m.open || 0} (${m.shown ? Math.round(100 * (m.open || 0) / m.shown) + '%' : '—'}) — اختصاص ${m.open_spec || 0} • سيرة ${m.open_cv || 0} • بحث ${m.open_saved || 0}\n🔖 حُفظت من الإشعار: ${m.save || 0}\n\n` +
         `👎 «لا تناسبني»: ${m.nope_clicks || 0} ضغطة على ${nope} فرصة (${pc(nope)} من المرسل)\n   حسب السبب: اختصاص ${m.nope_spec || 0} • سيرة ${m.nope_cv || 0} • بحث ${m.nope_saved || 0} • محافظة فقط ${m.nope_gov || 0}\n\n` +
         `👤 الجنس (كل الوقت): ذكر ${g['1'] || 0} • أنثى ${g['2'] || 0} • لم يحدد ${g['3'] || 0}`;
@@ -1925,7 +1925,7 @@ export class Db {
     const mo = moderate(text, c, { kw: this.modKw() });
     if (safety && !mo.level) { mo.level = 1; mo.why = ['🛟 شبكة الأمان: كاد يُرفض (' + safety + ')']; }
     const hid = mo.level === 2 ? 6 : mo.level === 1 ? 5 : 0;
-    const fl = [mo.female && 'f', mo.male && !mo.female && 'm', mo.phoneOnly && !mo.female && !mo.male && 'ph', formalOrg(text, c) && 'of'].filter(Boolean).join(',');
+    const fl = [mo.female && 'f', mo.male && !mo.female && 'm', mo.phoneOnly && !mo.female && !mo.male && 'ph', formalOrg(text, c) && 'of', c.weak && 'sw'].filter(Boolean).join(',');
     this.run(
       `INSERT INTO jobs(k1,k2,url,title,org,specs,govs,sector,deadline,posted,created,src,srcs,apply,text,shared_by,updated,image,doubt,kind,tcat,bond,hidden,mod,mod_why,flags,sid,hay,untitled) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?)`,
       k1, k2, url, c.title, c.org, c.specs.join(','), c.govs.join(','), c.sector, c.deadline, posted, now, src, src,
@@ -2087,6 +2087,23 @@ export class Db {
         if (nf !== (r.flags || '')) this.run(`UPDATE jobs SET flags=?, updated=? WHERE id=?`, nf, Date.now(), r.id);
       }
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('gender_fix','1')`);
+    }
+    // 4.0.24: مرة واحدة: علامة «اختصاص ضعيف» sw + «خارج سوريا» لفرص آخر 14 يوماً
+    if (!this._swfix && (this.one(`SELECT v FROM meta WHERE k='weak_fix'`) || {}).v !== '1') {
+      this._swfix = 1;
+      const now = Date.now();
+      for (const r of this.q(`SELECT id, title, text, specs, govs, flags, untitled FROM jobs WHERE created > ? AND kind='job' AND hidden IN (0,5)`, now - 14 * DAY)) {
+        const tn = ' ' + norm(r.title || '') + ' ';
+        const sp = String(r.specs || '');
+        const weak = !r.untitled && sp && sp !== 'other' && sp !== 'tender' && !SPECS.some(x => x.re.test(tn));
+        const fl = String(r.flags || '').split(',').filter(x => x && x !== 'sw');
+        if (weak) fl.push('sw');
+        let govs = r.govs;
+        if (govs === 'unknown') { const g = classify(r.text || '', { force: true }).govs.join(','); if (g === 'abroad') govs = g; }
+        const nf = fl.join(',');
+        if (nf !== (r.flags || '') || govs !== r.govs) this.run(`UPDATE jobs SET flags=?, govs=?, updated=? WHERE id=?`, nf || null, govs, now, r.id);
+      }
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('weak_fix','1')`);
     }
     if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5') {   // 4.0.18: «تابع منصة … للوظائف 👇»، الهاشتاغات، وعناوين «المسمى الوظيفي | Position»
       this._pfix = true;
@@ -3169,7 +3186,7 @@ export class Db {
     try { await this.ensureHook(origin); } catch (_) { /* */ }
     try { out.apk = await this.apkPin(cfg, origin); } catch (e) { out.apk = String(e).slice(0, 100); }
     try { await this.subsDaily(cfg); } catch (_) { /* */ }
-    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5' || (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
+    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5' || (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1' || (this.one(`SELECT v FROM meta WHERE k='weak_fix'`) || {}).v !== '1') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
     out.review = await this.reviewTick();
     try { this.secBackfill(); } catch (_) { /* */ }
     try { await this.srcWeekly(); } catch (_) { /* */ }
