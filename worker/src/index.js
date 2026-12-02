@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.24';
+const VERSION = '4.0.25';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -276,6 +276,9 @@ export class Db {
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_unk ON learn(id) WHERE rights='unk' AND arch>0`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS jobs_edits ON jobs(id) WHERE edited_at > 0 AND edit_reviewed=0`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_url ON learn(url)`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_link_all ON learn(link)`);   // 4.0.25: فحص التكرار بالرابط
+    this.tryRun(`CREATE INDEX IF NOT EXISTS jobs_shared_by ON jobs(shared_by) WHERE shared_by IS NOT NULL`);   // 4.0.25: صفحة المستخدمين كانت تمسح الفرص لكل حساب
+    this.tryRun(`CREATE INDEX IF NOT EXISTS sources_added_by ON sources(added_by)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_mod_null ON learn(id) WHERE mod_why IS NULL AND hidden=0`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_rn ON learn(id) WHERE ftype IS NOT NULL AND rights IS NULL`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS learn_bf ON learn(id) WHERE ftype IS NOT NULL AND arch IS NULL`);
@@ -2045,7 +2048,8 @@ export class Db {
     const prov = String(post.srcName || post.src || '').slice(0, 60);
     const k1 = (f ? 'F:' + String(f.size || '') : 'L:') + nrm(title).replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 60);
     this.markSeen(url);
-    if (this.one(`SELECT 1 FROM learn WHERE k1=? OR (? AND ?<>'' AND link=?)`, k1, f ? 0 : 1, li.link, li.link)) return true;
+    // 4.0.25: كان استعلاماً واحداً بـ OR يمسح جدول المكتبة كله لكل ملف جديد؛ صار اثنين بفهرس لكل منهما
+    if (this.one(`SELECT 1 FROM learn WHERE k1=?`, k1) || (!f && li.link && this.one(`SELECT 1 FROM learn WHERE link=?`, li.link))) return true;
     const t = nrm(title + ' ' + text);
     const skills = SEED_SKILLS.filter(([, , , , al]) => al.some(a => aliasHit(t, a))).map(x => x[0]).join(',');
     const dl = classify(text, { now: new Date() }).deadline || '';
