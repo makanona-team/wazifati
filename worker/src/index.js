@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.22';
+const VERSION = '4.0.23';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -817,7 +817,7 @@ export class Db {
           this.run(`UPDATE sources SET state=? WHERE id=? AND kind='tgbot'`, root ? JSON.stringify({ root }) : null, +b.id);
           return json({ ok: true });
         }
-        if (p === '/admin/flags/decide') return this.decideFlag(b);
+        if (p === '/admin/flags/decide') { if (b.action === 'delete') this.killNote(+b.id, 'قرار من لوحة البلاغات', me.email); return this.decideFlag(b); }
         if (p === '/admin/features') return this.setFeature(b);
         if (p === '/admin/skills/save') return this.saveSkill(b);
         if (p === '/admin/skills/delete') { this.run(`DELETE FROM skills WHERE id=?`, String(b.id || '')); return json({ ok: true }); }
@@ -1065,6 +1065,7 @@ export class Db {
       return ans(lbl.split(' — ')[0]);
     }
     if ((mm = d.match(/^j([xk]):(\d+)$/))) {   // قرار بلاغ احتيال / طلب حذف
+      if (mm[1] === 'x') this.killNote(+mm[2], 'بلاغ احتيال أو طلب صاحب الإعلان (بوت)', ad.email);
       const res = mm[1] === 'x' ? await this.jobKill(+mm[2]) : 'kept';
       const lbl = { deleted: '✅ أُخفيت الفرصة وحُذف منشورها', edited: '✅ أُخفيت وأُزيلت من منشور الجهة', hidden: '✅ أُخفيت الفرصة', kept: '✔ تُركت كما هي' }[res];
       await this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: String(q.message.text || '').slice(0, 3500) + `\n\n${lbl} (${ad.email.replace(/@.*/, '')})` });
@@ -1087,6 +1088,13 @@ export class Db {
     if ((mm = d.match(/^fp:(\d+)$/))) {   // 4.0.19: «انشره الآن» لإعلان محوَّل موجود لم يُنشر في القناة
       const id = +mm[1];
       this.run(`DELETE FROM chan_posted WHERE job_id=? AND skip=1`, id);
+      const wasDel = (this.one(`SELECT hidden FROM jobs WHERE id=?`, id) || {}).hidden;
+      if (wasDel >= 1 && wasDel <= 4) {   // 4.0.23: إعادة محذوف ← «تمت مراجعته» فلا تحذفه البلاغات ثانية
+        this.run(`UPDATE jobs SET hidden=0, flag_ok=1, unhid=?, updated=? WHERE id=?`, Date.now(), Date.now(), id);
+        this.run(`DELETE FROM flags WHERE job_id=?`, id);
+        this.run(`DELETE FROM meta WHERE k=?`, 'kill_' + id);
+        this.evAdd('restored', 'fwd');
+      }
       this.run(`UPDATE jobs SET hidden=0, unhid=?, updated=? WHERE id=? AND hidden IN (5,6)`, Date.now(), Date.now(), id);
       this.reviewSet(id, 1, ad.email);
       await this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: String(q.message.text || '').slice(0, 3500) + '\n\n📢 يُنشر في الدفعة القادمة خلال دقائق' });
@@ -1261,7 +1269,7 @@ export class Db {
         for (const sp of String(r.specs || '').split(',').filter(x => x && x !== 'other')) sps[sp] = (sps[sp] || 0) + r.n;
       }
       const tl = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 6);
-      text = `📨 التقديم — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n🖱 ضغطات «قدّم»: ${this.evSum('apply_click', days)}${meth ? '\n' + meth : ''}\n✔ سجّلوا في «طلباتي» أنهم قدّموا: ${this.evSum('applied', days)}\n📎 إيميلات أُرفقت بها السيرة تلقائياً: ${this.evSum('cv_attach', days)}\n📨 إعلانات حُوِّلت للبوت: ${this.evSum('fwd', days)} (${this.evBy('fwd', days).map(x => ({ found: 'موجود عندنا', new: 'جديد', notjob: 'ليس إعلاناً', learn: 'تعليمي', expired: 'منتهٍ', blocked: 'محجوب', short: 'قصير', limit: 'تجاوز الحد' }[x.v] || x.v) + ' ' + x.n).join(' • ') || '—'})\n🤝 من المستخدمين: ${this.evSum('fwd_by', days)} جديد • نُشر منها ${this.evSum('fwd_pub', days)} • المساهمون ${this.evBy('fwd_by', days).length}\n🖼 مشاركة الفرص كصورة: ${this.evSum('job_img', days)} • فتحوا الفرصة من الصورة: ${(this.one(`SELECT SUM(n) n FROM ev WHERE k='job_view' AND v='img' AND day>?`, this.dayDm(days)) || {}).n || 0}\n\n` +
+      text = `📨 التقديم — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n🖱 ضغطات «قدّم»: ${this.evSum('apply_click', days)}${meth ? '\n' + meth : ''}\n✔ سجّلوا في «طلباتي» أنهم قدّموا: ${this.evSum('applied', days)}\n📎 إيميلات أُرفقت بها السيرة تلقائياً: ${this.evSum('cv_attach', days)}\n📨 إعلانات حُوِّلت للبوت: ${this.evSum('fwd', days)} (${this.evBy('fwd', days).map(x => ({ found: 'موجود عندنا', new: 'جديد', notjob: 'ليس إعلاناً', learn: 'تعليمي', expired: 'منتهٍ', blocked: 'محجوب', short: 'قصير', limit: 'تجاوز الحد' }[x.v] || x.v) + ' ' + x.n).join(' • ') || '—'})\n🤝 من المستخدمين: ${this.evSum('fwd_by', days)} جديد • نُشر منها ${this.evSum('fwd_pub', days)} • المساهمون ${this.evBy('fwd_by', days).length}\n♻️ أُعيد نشره بعد حذف: ${this.evSum('restored', days)}\n🖼 مشاركة الفرص كصورة: ${this.evSum('job_img', days)} • فتحوا الفرصة من الصورة: ${(this.one(`SELECT SUM(n) n FROM ev WHERE k='job_view' AND v='img' AND day>?`, this.dayDm(days)) || {}).n || 0}\n\n` +
         (tops.length ? 'الأكثر تقديماً:\n' + tops.map((r, i) => `${i + 1}. ${this.unNorm('', r.title).slice(0, 50)}${r.org ? ' — ' + String(r.org).slice(0, 25) : ''} — ${r.n} ضغطة${r.vw ? ` من ${r.vw} مشاهدة (${Math.round(100 * r.n / r.vw)}%)` : ''}`).join('\n') : 'لا يوجد تقديم مسجّل بعد.') +
         (tl(orgs).length ? '\n\n🏢 الجهات الأكثر طلباً:\n' + tl(orgs).map(([o, n]) => `• ${o} — ${n}`).join('\n') : '') +
         (tl(sps).length ? '\n\n🏷 الاختصاصات:\n' + tl(sps).map(([sp, n]) => `• ${LABELS.specs[sp] || sp} — ${n}`).join('\n') : '');
@@ -2355,6 +2363,7 @@ export class Db {
     let hidden = !!j.hidden;
     if (!j.hidden && !j.flag_ok && (n >= 2 || me.role === 'admin')) {
       this.run(`UPDATE jobs SET hidden=?, updated=? WHERE id=?`, me.role === 'admin' ? 2 : 1, Date.now(), id);
+      this.killNote(id, me.role === 'admin' ? '🚩 بلاغ مشرف (حذف فوري)' : '🚩 بلاغان من مستخدمين', me.email);
       hidden = true;
       const sj = this.one(`SELECT sid FROM jobs WHERE id=?`, id); if (sj && sj.sid) this.evAdd('src_flag', String(sj.sid));
     }
@@ -3399,20 +3408,43 @@ export class Db {
     return { text: t, kb };
   }
 
+  killNote(id, why, by) { try { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'kill_' + id, JSON.stringify({ why, by: ((this.one(`SELECT name FROM accounts WHERE email=?`, String(by || '')) || {}).name || String(by || '').replace(/@.*/, '')).slice(0, 40), at: Date.now() })); } catch (_) { /* */ } }
+
+  /** سبب حذف إعلان: بلاغات (من؟ مشرف أم مستخدمون) أو قرار مسجّل */
+  killWhy(id) {
+    const d = t => new Date(t + 3 * 3600e3).toISOString().slice(5, 16).replace('T', ' ');
+    let k = null; try { k = JSON.parse((this.one(`SELECT v FROM meta WHERE k=?`, 'kill_' + id) || {}).v || 'null'); } catch (_) { /* */ }
+    const fl = this.q(`SELECT f.email, f.created, a.role, a.name FROM flags f LEFT JOIN accounts a ON a.email=f.email WHERE f.job_id=? ORDER BY f.created`, id);
+    const lines = [];
+    if (k) lines.push(`• ${k.why} — ${k.by} (${d(k.at)})`);
+    const noted = k && String(k.why).startsWith('🚩');
+    const adm = noted ? [] : fl.filter(x => x.role === 'admin' || x.role === 'mod');
+    if (adm.length) lines.push(`• 🚩 بلاغ من مشرف: ${adm.map(x => (x.name || x.email.replace(/@.*/, '')) + ' (' + d(x.created) + ')').join('، ')}`);
+    const usr = fl.filter(x => !(x.role === 'admin' || x.role === 'mod'));
+    if (usr.length && !noted) lines.push(`• 🚩 بلاغات مستخدمين: ${usr.length} (آخرها ${d(usr[usr.length - 1].created)})`);
+    const j = this.one(`SELECT hidden, mod_why FROM jobs WHERE id=?`, id) || {};
+    if (!lines.length) lines.push(j.hidden === 2 ? '• حذفه مشرف أو فلتر قديم (لم يُسجَّل السبب قبل هذا التحديث)' : '• أُخفي (لم يُسجَّل السبب قبل هذا التحديث)');
+    return lines.join('\n');
+  }
+
   fwdFound(id, how, send, ad) {
-    const r = this.one(`SELECT id, title, hidden, deadline, created FROM jobs WHERE id=?`, id) || {};
+    const r = this.one(`SELECT id, title, text, hidden, deadline, created FROM jobs WHERE id=?`, id) || {};
     const cp = this.one(`SELECT msg_id, skip, at FROM chan_posted WHERE job_id=?`, id);
     const rv = this.one(`SELECT state FROM chan_review WHERE job_id=?`, id);
     const today = new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
     const ago = t => { const h = Math.round((Date.now() - t) / 3600e3); return h < 1 ? 'قبل قليل' : h < 24 ? `منذ ${h} ساعة` : `منذ ${Math.round(h / 24)} يوم`; };
     const chan = this.chanCfg().chat.replace(/^@/, '');
-    const head = `${how === 'link' ? '✅ هذا الإعلان عندنا' : '✅ هذا الإعلان عندنا (نفس الإعلان من مصدر آخر)'}\n💼 ${String(r.title || '').slice(0, 100)}\n\n`;
+    const head = `${how === 'link' ? '✅ هذا الإعلان عندنا' : '✅ هذا الإعلان عندنا (نفس الإعلان من مصدر آخر)'}\n💼 ${String(this.unNorm(r.text, r.title) || '').slice(0, 100)}\n\n`;
     const kb = [[{ text: '📲 في التطبيق', url: `${SITE}/j/${id}?c=fwd` }]];
     let st;
     if (cp && cp.msg_id > 0 && !cp.skip) { st = `📣 منشور في القناة ${ago(cp.at)}.`; kb[0].unshift({ text: '📣 في القناة', url: `https://t.me/${chan}/${cp.msg_id}` }); }
     else if (r.hidden === 5) st = '⏳ موجود وبانتظار المراجعة قبل النشر.';
     else if (r.hidden === 6) st = '⛔ موجود لكنه محجوب (لا يتوافق مع معايير النشر).';
-    else if (r.hidden >= 2) st = '🗑 كان عندنا وحُذف.';
+    else if (r.hidden >= 1 && r.hidden <= 4) {   // 4.0.23: محذوف ← السبب بدقة + «أعد نشره» للمشرف
+      st = '🗑 كان عندنا وحُذف' + (ad ? ':\n' + this.killWhy(id) : '.');
+      if (ad) kb.push([{ text: '♻️ أعد نشره (التطبيق والقناة)', callback_data: `fp:${id}` }]);
+      return send(head + st, kb);
+    }
     else if (r.deadline && r.deadline < today) st = '⌛ موجود في التطبيق لكن موعده انتهى.';
     else if (cp && cp.skip) st = '📲 موجود في التطبيق، ولم يُنشر في القناة (استُبعد من النشر).';
     else if (rv && rv.state === 2) st = '📲 موجود في التطبيق، ورُفض نشره في القناة عند المراجعة.';
