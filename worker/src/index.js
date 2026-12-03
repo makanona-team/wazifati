@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.1';
+const VERSION = '4.1.1';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -1546,7 +1546,7 @@ export class Db {
         [{ text: '🔥 الأكثر اهتماماً', callback_data: 'top:7' }, { text: '👥 المستخدمون', callback_data: 'u' }],
         [{ text: `🐞 الأخطاء${errs ? ' (' + errs + ')' : ''}`, callback_data: 'e' }, { text: '📡 المصادر', callback_data: 'src' }],
         [{ text: '👥 حسابات القراءة', callback_data: 'rd' }, { text: '📲 ملف التطبيق', callback_data: 'apk' }],
-        [{ text: '🔔 اشتراكي بالفرص', callback_data: 'u:edit' }, { text: '🤖 مشتركو البوت', callback_data: 'bs' }],
+        [{ text: '🎯 اهتماماتي', callback_data: 'u:edit' }, { text: '🤖 مشتركو البوت', callback_data: 'bs' }],
         [{ text: '📚 مكتبة الملفات', callback_data: 'lb' }, { text: '🛡 فلتر المحتوى', callback_data: 'mf' }],
         [{ text: '🔍 ماذا يبحثون', callback_data: 'qs:7' }, { text: '📨 التقديم', callback_data: 'ap:7' }],
         [{ text: '🔔 الإشعارات', callback_data: 'nt:7' }],
@@ -3498,6 +3498,7 @@ export class Db {
       `\n👎 «لا تناسب اختصاصي»: ${nfN}${nf.length ? ' (' + nf.slice(0, 4).map(x => (LABELS.specs[x.v] || x.v).split(/\s+و|\s/)[0] + ' ' + x.n).join('، ') + ')' : ''} • صُحّح تلقائياً: ${(by('learn_auto').nf3) || 0}` +
       `\n⏸ إيقاف: كامل ${(st.full || 0) + (st[''] || 0)} • أسبوع ${st.week || 0} • اختاروا بديلاً ${(alt.daily || 0) + (alt.spec || 0)} (ملخص يومي ${alt.daily || 0}، تغيير اختصاص ${alt.spec || 0}) • عادوا ${(rs.manual || 0) + (rs.auto || 0)}` +
       `\n✏️ تعديلات المشرفين من البوت: ${edN}${edN ? ' (فرص ' + Object.entries(ed).filter(([k]) => k.startsWith('j_')).reduce((a, [, n]) => a + n, 0) + '، ملفات ' + Object.entries(ed).filter(([k]) => k.startsWith('l_')).reduce((a, [, n]) => a + n, 0) + ')' : ''}` +
+      `\n📲 ملف التطبيق من البوت: أُرسل ${(by('apk_tg').ok) || 0} • فشل ${(by('apk_tg').fail) || 0} (أُعطي صفحة التحميل)` +
       `\n🔁 أعاد القاموس الجديد تصنيف: ${this.evSum('spec41', 30)} فرصة`;
   }
 
@@ -4819,7 +4820,7 @@ export class Db {
       return { text: '2️⃣ اختر محافظتك (أو أكثر) ثم اضغط «التالي»:\n\n' + (pg.length ? '✅ اخترت: ' + pg.join('، ') : 'لم تختر شيئاً بعد.'), kb: rows };
     }
     // 4.1: الإعدادات (زر الإيقاف هنا لا في الواجهة) وبدائل قبل الإيقاف
-    if (step === 'set') return { text: '⚙️ اشتراكك\n\n' + this.subSummary(s), kb: [
+    if (step === 'set') return { text: '🎯 اهتماماتي\n\n' + this.subSummary(s), kb: [
       [{ text: '🎓 الاختصاص والمحافظة', callback_data: 'u:edsp' }],
       [{ text: '🔔 طريقة وصول الفرص', callback_data: 'u:edmd' }],
       [s.active ? { text: '⏸ إيقاف الإشعارات', callback_data: 'u:stopask' } : { text: '▶ تشغيل الإشعارات', callback_data: 'u:resume' }],
@@ -4836,7 +4837,7 @@ export class Db {
     return {
       text: (s.active ? '✅ اشتراكك فعّال — ستصلك فرص اختصاصك هنا:\n\n' : `⏸ اشتراكك متوقف${s.pause_until > Date.now() ? ' حتى ' + new Date(+s.pause_until + 3 * 3600e3).toISOString().slice(5, 10).split('-').reverse().join('-') + ' ثم يعود تلقائياً' : ''}.\n\n`) + this.subSummary(s) + '\n\n⚠️ لا تدفع أي مبلغ مقابل وظيفة، وبلّغنا عن أي إعلان مشبوه.',
       kb: [[{ text: '📋 فرصي — كل الفرص المناسبة لي', callback_data: 'u:ls:0' }],
-        [{ text: '⚙️ تعديل اشتراكي', callback_data: 'u:edit' }, ...(s.active ? [] : [{ text: '▶ تشغيل', callback_data: 'u:resume' }])],
+        [{ text: '🎯 اهتماماتي', callback_data: 'u:edit' }, ...(s.active ? [] : [{ text: '▶ تشغيل', callback_data: 'u:resume' }])],
         [{ text: '📚 مكتبة اختصاصك (ملفات ودورات مجانية)', callback_data: 'u:lib:0' }],
         [{ text: '📲 تطبيق وظيفتي (تتبّع طلباتك، سيرتك، تذكيرات)', callback_data: 'u:apk' }],
         [{ text: '📣 قناة كل الفرص', url: `https://t.me/${chan}` }, { text: '↗ شارك البوت', url: `https://t.me/share/url?url=${encodeURIComponent(this.botLink('share'))}&text=${encodeURIComponent('فرص عمل سوريا حسب اختصاصك ومحافظتك تصلك على تيليغرام مجاناً 👇')}` }]],
@@ -4909,7 +4910,7 @@ export class Db {
       const chipRows = []; for (let i = 0; i < chips.length; i += 2) chipRows.push(chips.slice(i, i + 2));
       if (sid) chipRows.push([{ text: '📚 كل الأقسام', callback_data: 'u:lib:0' }]);
       const g = this.libGroup();
-      return this.botShow(chat, mid, L.total ? `📚 مكتبة اختصاصك — ${L.total} ملفاً مجانياً${sid ? ` • في هذا القسم ${L.shown}` : ''} (صفحة ${page + 1})\nمرتّبة حسب القسم. اضغط على ملف ليصلك هنا، أو تصفّح المكتبة كاملة: https://t.me/${g}` : `📚 لا توجد ملفات مجانية لاختصاصك بعد — نضيف باستمرار.\nالمكتبة كاملة: https://t.me/${g}`, [...chipRows, ...rows, ...(nav.length ? [nav] : []), [{ text: '⬅ اشتراكي', callback_data: 'u:back' }]]);
+      return this.botShow(chat, mid, L.total ? `📚 مكتبة اختصاصك — ${L.total} ملفاً مجانياً${sid ? ` • في هذا القسم ${L.shown}` : ''} (صفحة ${page + 1})\nمرتّبة حسب القسم. اضغط على ملف ليصلك هنا، أو تصفّح المكتبة كاملة: https://t.me/${g}` : `📚 لا توجد ملفات مجانية لاختصاصك بعد — نضيف باستمرار.\nالمكتبة كاملة: https://t.me/${g}`, [...chipRows, ...rows, ...(nav.length ? [nav] : []), [{ text: '⬅ رجوع', callback_data: 'u:back' }]]);
     } else if (act === 'f') {
       const r = this.one(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, link, bot_fid FROM learn WHERE id=? AND rights='free'`, +arg);
       await this.tgApi('answerCallbackQuery', { callback_query_id: q.id, text: r ? '📥 جارٍ الإرسال' : 'الملف غير متاح' });
@@ -4963,9 +4964,9 @@ export class Db {
     const ids = this.subListIds(s, fresh), per = 10, pages = Math.max(1, Math.ceil(ids.length / per));
     page = Math.min(Math.max(0, page), pages - 1);
     this.evAdd('bot_list', page ? 'page' : 'open');
-    const back = [{ text: '⚙️ اشتراكي', callback_data: 'u:back' }];
+    const back = [{ text: '🎯 اهتماماتي', callback_data: 'u:edit' }];
     if (!ids.length) {
-      const t = '🔎 لا توجد فرص مطابقة لاختصاصك ومحافظتك خلال آخر 7 أيام.\nستصلك هنا فور نشرها، ويمكنك توسيع اختياراتك من «⚙️ اشتراكي».';
+      const t = '🔎 لا توجد فرص مطابقة لاختصاصك ومحافظتك خلال آخر 7 أيام.\nستصلك هنا فور نشرها، ويمكنك توسيع اختياراتك من «🎯 اهتماماتي».';
       return mid ? this.botShow(chat, mid, t, [back]) : this.tgApi('sendMessage', { chat_id: chat, text: t, reply_markup: { inline_keyboard: [back] } });
     }
     const pid = ids.slice(page * per, page * per + per);
@@ -5026,7 +5027,7 @@ export class Db {
     for (const r of rows) {
       this.run(`UPDATE bot_subs SET active=1, pause_until=0 WHERE tg_id=?`, r.tg_id);
       this.evAdd('bot_resume', 'auto');
-      const res = await this.tgApi('sendMessage', { chat_id: r.tg_id, text: '▶ انتهى الإيقاف المؤقت، وعادت فرص اختصاصك تصلك هنا.\nلتغيير طريقة الوصول أو الإيقاف: «⚙️ تعديل اشتراكي».', reply_markup: { inline_keyboard: [[{ text: '📋 فرصي', callback_data: 'u:ls:0' }, { text: '⚙️ تعديل اشتراكي', callback_data: 'u:edit' }]] } });
+      const res = await this.tgApi('sendMessage', { chat_id: r.tg_id, text: '▶ انتهى الإيقاف المؤقت، وعادت فرص اختصاصك تصلك هنا.\nلتغيير طريقة الوصول أو الإيقاف: «🎯 اهتماماتي».', reply_markup: { inline_keyboard: [[{ text: '📋 فرصي', callback_data: 'u:ls:0' }, { text: '🎯 اهتماماتي', callback_data: 'u:edit' }]] } });
       if (res && res.error_code === 403) this.run(`UPDATE bot_subs SET blocked=1, active=0 WHERE tg_id=?`, r.tg_id);
     }
     return rows.length;
@@ -5226,13 +5227,40 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
   }
 
   /** يرسل ملف التطبيق عبر البوت (file_id محفوظ لكل نسخة لتسريع الإرسال) */
+  /** رفع ملف APK من GitHub إلى تيليغرام (حتى 50 ميغا) */
+  async tgUploadDoc(chatId, rel, cap, extra) {
+    try {
+      if (rel.size && rel.size > 49.5 * 1024 * 1024) return { ok: false, description: 'الملف أكبر من 50 ميغا' };
+      const f = await fetch(rel.url, { headers: { 'User-Agent': 'wazifati-worker' }, redirect: 'follow' });
+      if (!f.ok) return { ok: false, description: 'GitHub ' + f.status };
+      const buf = await f.arrayBuffer();
+      const fd = new FormData();
+      fd.append('chat_id', String(chatId));
+      fd.append('caption', cap); fd.append('parse_mode', 'HTML');
+      for (const [k, v] of Object.entries(extra || {})) fd.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+      fd.append('document', new Blob([buf], { type: 'application/vnd.android.package-archive' }), rel.name || `wazifati-${rel.tag}.apk`);
+      const r = await fetch(`https://api.telegram.org/bot${this.env.TG_BOT_TOKEN}/sendDocument`, { method: 'POST', body: fd });
+      return await r.json().catch(() => ({ ok: false, description: 'رد غير مفهوم ' + r.status }));
+    } catch (e) { return { ok: false, description: String(e).slice(0, 150) }; }
+  }
+
   async apkSend(chatId, extra) {
     const rel = await this.relLatest();
     if (!rel || !rel.url) return { ok: false };
     let fid = null; try { const x = JSON.parse((this.one(`SELECT v FROM meta WHERE k='apk_tg'`) || {}).v || 'null'); if (x && x.tag === rel.tag) fid = x.fid; } catch (_) { /* */ }
     const cap = `📲 <b>تطبيق وظيفتي ${rel.tag}</b>\n\nطريقة التثبيت:\n1️⃣ اضغط الملف لتنزيله ثم افتحه.\n2️⃣ اسمح بـ«التثبيت من هذا المصدر» إن طُلب.\n3️⃣ إن ظهر تحذير Play Protect: «مزيد من التفاصيل» ← «التثبيت على أي حال».\n\nشرح مفصّل وحلول المشاكل: ${SITE}/download?from=bot`;
-    const res = await this.tgApi('sendDocument', { chat_id: chatId, document: fid || rel.url, caption: cap, parse_mode: 'HTML', ...(extra || {}) });
-    if (res.ok && res.result && res.result.document && !fid) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('apk_tg',?)`, JSON.stringify({ tag: rel.tag, fid: res.result.document.file_id }));
+    let res;
+    if (fid) res = await this.tgApi('sendDocument', { chat_id: chatId, document: fid, caption: cap, parse_mode: 'HTML', ...(extra || {}) });
+    if (!res || !res.ok) {
+      // 4.1: تيليغرام لا يقبل ملف APK برابطه ← يُنزَّل من GitHub ويُرفع كملف مرة لكل نسخة، ثم يُرسل برقمه
+      res = await this.tgUploadDoc(chatId, rel, cap, extra);
+      if (res.ok && res.result && res.result.document) { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('apk_tg',?)`, JSON.stringify({ tag: rel.tag, fid: res.result.document.file_id })); this.evAdd('apk_tg', 'upload'); }
+    }
+    this.evAdd('apk_tg', res.ok ? 'ok' : 'fail');
+    if (!res.ok && !extra) {   // بدل الصمت: صفحة التحميل
+      await this.tgApi('sendMessage', { chat_id: chatId, text: `📲 تطبيق وظيفتي ${rel.tag}\nتعذّر إرسال الملف هنا الآن، نزّله من صفحة التحميل 👇`, reply_markup: { inline_keyboard: [[{ text: '📥 صفحة التحميل', url: `${SITE}/download?from=bot` }]] } });
+      this.ctx.waitUntil(this.notifyAdmins(`⚠️ تعذّر إرسال ملف التطبيق ${rel.tag} من البوت: ${String(res.description || res.err || '').slice(0, 150)}\nأُعطي المستخدم رابط صفحة التحميل.`));
+    }
     return res;
   }
 
