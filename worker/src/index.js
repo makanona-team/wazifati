@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.1.1';
+const VERSION = '4.1.2';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -4510,6 +4510,7 @@ export class Db {
       if (b.uid) { const ids = new Set(String((this.one(`SELECT v FROM meta WHERE k='reader_ids'`) || {}).v || '').split(',').filter(Boolean)); ids.add(String(b.uid)); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('reader_ids',?)`, [...ids].join(',')); }
       for (const [e, n] of [['rdr_read', b.read], ['rdr_arch', b.arch], ['rdr_srch', b.srch], ['rdr_res', b.resolves], ['rdr_hit', b.hits], ['rdr_flood', b.floods], ['rdr_flood_s', b.flood_s]]) if (+n) this.evAdd(e, k, +n);
       this.evAdd('rdr_runs', k);
+      if (b.srcs != null) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'rdr_src_' + k, JSON.stringify({ s: +b.srcs || 0, l: +b.learn_n || 0, at: now }));
     }
     for (const t of notes) this.ctx.waitUntil(this.notifyAdmins(t));
     return json({ ok: true });
@@ -4648,6 +4649,8 @@ export class Db {
     const by = (e, d) => Object.fromEntries(this.evBy(e, d).map(x => [x.v, x.n]));
     const r1 = by('rdr_read', 1), r7 = by('rdr_read', 7), a1 = by('rdr_arch', 1), a7 = by('rdr_arch', 7), q1 = by('rdr_srch', 1), q7 = by('rdr_srch', 7), rs1 = by('rdr_res', 1), rs7 = by('rdr_res', 7), h1 = by('rdr_hit', 1), f1 = by('rdr_flood', 1), f7 = by('rdr_flood', 7), fs1 = by('rdr_flood_s', 1);
     const ents = Object.fromEntries(this.q(`SELECT acct, COUNT(*) n FROM rdr_ent GROUP BY acct`).map(x => [x.acct, x.n]));
+    const srcN = {}; let srcTot = 0;
+    for (const r of rows) { try { const o = JSON.parse((this.one(`SELECT v FROM meta WHERE k=?`, 'rdr_src_' + r.k) || {}).v || 'null'); if (o) { srcN[r.k] = o; srcTot += o.s; } } catch (_) { /* */ } }
     const dur = s => s >= 3600 ? Math.round(s / 360) / 10 + ' س' : s >= 60 ? Math.round(s / 60) + ' د' : s + ' ث';
     const tg = JSON.parse((this.one(`SELECT v FROM meta WHERE k='tg_account'`) || {}).v || 'null');
     const L = [], kb = [];
@@ -4660,7 +4663,7 @@ export class Db {
       let adm = ''; try { const a = JSON.parse(r.adm || 'null'); if (a) { const miss = [!a.arch && 'الأرشيف', !a.lib && 'المكتبة'].filter(Boolean); if (miss.length) adm = `\n   ⚠️ ليس مشرفاً في: ${miss.join('، ')} (يقرأ فقط)`; } } catch (_) { /* */ }
       L.push(`${i + 1}) ${ico} ${nm}: ${r.name || r.phone || '—'}${r.uname ? ' @' + r.uname : ''}` +
         (r.paused ? ' — موقوف يدوياً' : r.state === 'dead' ? ' — انتهت الجلسة، أعد ربطه' : r.state === 'failed' ? ' — فشل الربط: ' + (r.err || '') : r.state === 'login' ? ' — جارٍ الربط' : flood ? ' — محظور مؤقتاً حتى ' + this.dmTime(r.flood_until) : '') +
-        (r.state === 'ok' || r.state === 'dead' ? `\n   📖 قرأ: اليوم ${r1[r.k] || 0} • أسبوع ${r7[r.k] || 0}\n   🗄 أرشف: اليوم ${a1[r.k] || 0} • أسبوع ${a7[r.k] || 0}\n   🔎 بحث: اليوم ${q1[r.k] || 0} • أسبوع ${q7[r.k] || 0}\n   🧠 ذاكرة القنوات: ${ents[r.k] || 0} • من الذاكرة اليوم ${h1[r.k] || 0} • طلبات بحث بالاسم اليوم ${rs1[r.k] || 0} (أسبوع ${rs7[r.k] || 0})` +
+        (r.state === 'ok' || r.state === 'dead' ? `\n   📖 قرأ: اليوم ${r1[r.k] || 0} • أسبوع ${r7[r.k] || 0}\n   🗄 أرشف: اليوم ${a1[r.k] || 0} • أسبوع ${a7[r.k] || 0}\n   🔎 بحث: اليوم ${q1[r.k] || 0} • أسبوع ${q7[r.k] || 0}${srcN[r.k] ? `\n   📡 المصادر المسندة: ${srcN[r.k].s}${srcTot ? ' (' + Math.round(srcN[r.k].s * 100 / srcTot) + '٪ من الحمل)' : ''} • قنوات تعلّم ${srcN[r.k].l}` : ''}\n   🧠 ذاكرة القنوات: ${ents[r.k] || 0} • من الذاكرة اليوم ${h1[r.k] || 0} • طلبات بحث بالاسم اليوم ${rs1[r.k] || 0} (أسبوع ${rs7[r.k] || 0})` +
           (f1[r.k] || f7[r.k] ? `\n   🐢 إنذارات تيليغرام: اليوم ${f1[r.k] || 0}${fs1[r.k] ? ' (' + dur(fs1[r.k]) + ')' : ''} • أسبوع ${f7[r.k] || 0}` : '') +
           (flood ? `\n   ⏰ يعود متوقعاً: ${this.dmTime(r.flood_until)} (بعد ${dur(Math.round((r.flood_until - now) / 1000))})` : '') +
           (r.last_run ? `\n   🕐 آخر تشغيل: ${this.dmTime(r.last_run)}` : '') + (r.err && r.state === 'ok' ? `\n   ⚠️ ${r.err}` : '') : '') + adm);

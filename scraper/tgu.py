@@ -1277,13 +1277,22 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
             c.botcopy_here = c is copier
         # التوزيع
         work = {id(c): [] for c, _ in accts}
+        moves = 0
         for s in sources:
             if s["kind"] in ("tgc", "tgp"):   # العضوية لحساب واحد: يبقى عند الرئيسي
                 work[id(pc)].append(s)
             else:
                 pool_ = accts if s["kind"] != "tgbot" else arch_ok
-                kn = [a for a in pool_ if src_key(s) in (a[0].ents or {})]   # 4.0.16: من يعرفها أولاً (بلا بحث)
-                work[id(owner(s["id"], kn or pool_)[0])].append(s)
+                # 4.1.2: التوزيع الثابت (rendezvous) على كل الحسابات حتى لا يتكدّس العمل عند من يعرف أكثر؛
+                # ولتجنّب موجة بحث بالاسم دفعة واحدة، يُنقل في كل تشغيل عدد محدود فقط من المصادر لحساب لا يعرفها بعد
+                want = owner(s["id"], pool_)
+                kn = [a for a in pool_ if src_key(s) in (a[0].ents or {})]
+                if kn and want not in kn:
+                    if moves < 12:
+                        moves += 1
+                    else:
+                        want = owner(s["id"], kn)
+                work[id(want[0])].append(s)
         for c, _ in accts:
             c.learn = []
         focus = bool((getattr(pc, "libcfg", None) or {}).get("focus"))
@@ -1304,6 +1313,8 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
             arch_ok[i % len(arch_ok)][0].search_jobs.append({"q": q})
         if len(accts) > 1:
             log("👥 حسابات القراءة: " + " • ".join(f"{c.label}: {len(work[id(c)])} مصدر، {len(c.learn)} قناة تعلّم، {len(c.search_jobs)} بحث" + ("" if c.lib is not None else " (قراءة فقط)") for c, _ in accts))
+        for c, _ in accts:
+            c.n_src = len(work[id(c)])
         res = await asyncio.gather(*(acct_loop(c, cl, work[id(c)], c is pc) for c, cl in accts), return_exceptions=True)
         added = 0
         for (c, _), r in zip(accts, res):
@@ -1331,7 +1342,8 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
                 api("/tg/rdr/report", {"k": c.k, "uid": c.uid, "name": (c.me.first_name or "")[:40], "uname": c.me.username or "",
                                        "read": c.n_read, "arch": c.n_arch, "srch": c.n_srch, "flood_until": c.flood_until,
                                        "err": c.err, "dead": c.dead, "adm": getattr(c, "adm", None),
-                                       "resolves": c.res_n, "hits": c.hit_n, "floods": c.floods, "flood_s": c.flood_s})
+                                       "resolves": c.res_n, "hits": c.hit_n, "floods": c.floods, "flood_s": c.flood_s,
+                                       "srcs": getattr(c, "n_src", None), "learn_n": len(getattr(c, "learn", []) or [])})
             except Exception:  # noqa
                 pass
             await cl.disconnect()
