@@ -1,11 +1,11 @@
 // خادم «وظيفتي» على Cloudflare Workers + Durable Object (قاعدة SQLite مجانية).
 // الدخول بحساب Google فقط. أدوار: admin / user.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys, findTitle, isLabelTitle, sigCands, sigNorm, strongSignals } from './classify.js';
+import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys, findTitle, isLabelTitle, sigCands, sigNorm, strongSignals, badTitle } from './classify.js';
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.0.25';
+const VERSION = '4.1';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -258,6 +258,13 @@ export class Db {
     this.run(`CREATE TABLE IF NOT EXISTS bot_subs (tg_id TEXT PRIMARY KEY, name TEXT, uname TEXT, specs TEXT, govs TEXT, tenders INTEGER DEFAULT 0, mode TEXT DEFAULT 'instant',
       src TEXT, created INTEGER, upd INTEGER, upd_done INTEGER DEFAULT 0, active INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0, last_sent INTEGER DEFAULT 0, sent INTEGER DEFAULT 0, digest_day TEXT)`);
     this.run(`CREATE TABLE IF NOT EXISTS bot_q (tg_id TEXT, job_id INTEGER, at INTEGER, PRIMARY KEY(tg_id, job_id))`);
+    this.tryRun(`ALTER TABLE bot_subs ADD COLUMN pause_until INTEGER DEFAULT 0`);   // 4.1: «أوقف أسبوعاً» يعود تلقائياً
+    this.run(`CREATE TABLE IF NOT EXISTS spec_votes (job_id INTEGER, uid TEXT, spec TEXT, at INTEGER, PRIMARY KEY(job_id, uid, spec))`);   // 4.1: «❌ لا تناسب اختصاصي»
+    this.tryRun(`CREATE INDEX IF NOT EXISTS spec_votes_uid ON spec_votes(uid, at)`);
+    for (const col of ['recap INTEGER DEFAULT 0', 'fuid TEXT']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);   // 4.1: تعديل الأدمن ← تحديث وصف الملف في المجموعة • معرّف الملف الثابت
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_recap ON learn(id) WHERE recap=1`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_fuid ON learn(fuid) WHERE fuid IS NOT NULL`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS learn_arch ON learn(arch) WHERE arch>0`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS bot_q_at ON bot_q(at)`);
     for (const col of ['rights TEXT', 'doctype TEXT', 'publisher TEXT', 'arch INTEGER', 'bot_fid TEXT', 'pub_req INTEGER DEFAULT 0', 'via TEXT', 'mod_why TEXT', 'docid TEXT',
       'section TEXT', 'sec TEXT', 'gmsg INTEGER', 'gtopic TEXT', 'nolib INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
@@ -666,7 +673,7 @@ export class Db {
         if (p === '/tg/libdone') return this.libDone(b);
         if (p === '/tg/mediatodo') return json({ items: this.mediaTodo() });
         if (p === '/tg/mediadone') { this.mediaFail(b.fail || []); return json({ ok: true }); }
-        if (p === '/tg/libgroup') return b && (b.posted || b.dropped || b.topics || b.hidden != null) ? this.libGroupDone(b) : json(await this.libGroupTasks());
+        if (p === '/tg/libgroup') return b && (b.posted || b.dropped || b.recapped || b.topics || b.hidden != null) ? this.libGroupDone(b) : json(await this.libGroupTasks());
         if (p === '/tg/librestore') {
           const rs = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
           if (!rs) return json({ items: [] });
@@ -933,7 +940,7 @@ export class Db {
     const lm = String(m.caption || '').match(/^lib:(\d+)$/);
     if (lm && (m.document || m.video || m.audio)) {
       const rids = String((this.one(`SELECT v FROM meta WHERE k='reader_ids'`) || {}).v || '').split(',');
-      if (rids.includes(String(m.from.id))) { const d = m.document || m.video || m.audio; this.run(`UPDATE learn SET bot_fid=? WHERE id=?`, d.file_id, +lm[1]); this.evAdd('lib_bot'); }
+      if (rids.includes(String(m.from.id))) { const d = m.document || m.video || m.audio; this.run(`UPDATE learn SET bot_fid=?, fuid=? WHERE id=?`, d.file_id, d.file_unique_id || null, +lm[1]); this.evAdd('lib_bot'); }
       return;
     }
     if (m.forward_origin || m.forward_from_chat || m.forward_from || m.forward_sender_name || m.forward_date) return this.botForward(m);
@@ -956,6 +963,8 @@ export class Db {
     if (/^\/start\s+apk/.test(text)) { await send('📲 هذا ملف تطبيق «وظيفتي» 👇', { reply_markup: this.botUserKb() }); const r = await this.apkSend(m.chat.id); if (r.ok) this.evAdd('bot_apk'); return; }
     const CMD = { '/stats': 's:1', '/week': 's:7', '/month': 's:30', '/funnel': 'f:7', '/channel': 'c', '/top': 'top:7', '/users': 'u', '/errors': 'e', '/sources': 'src', '/reader': 'rd', '/review': 'r:0', '/next': 'c:next', '/postnow': 'c:post', '/pause': 'c:off', '/resume': 'c:on', '/help': 'h', '/panel': 'p', '/admin': 'p' };
     if (ad && text && !text.startsWith('/') && text !== '🛠 لوحة التحكم') {
+      const ew = this.one(`SELECT v FROM meta WHERE k=?`, 'ed_wait_' + m.chat.id);
+      if (ew) { let w = null; try { w = JSON.parse(ew.v); } catch (_) { /* */ } this.run(`DELETE FROM meta WHERE k=?`, 'ed_wait_' + m.chat.id); if (w && Date.now() - w.at < 15 * 60e3) return this.edText(m.chat.id, w, text, ad, send); }
       const rw = await this.rdrMessage(m, text, send, ad);
       if (rw) return;
       const mkw = this.one(`SELECT v FROM meta WHERE k=?`, 'mk_wait_' + m.chat.id);
@@ -1054,6 +1063,7 @@ export class Db {
     if (!ad || !q.message) return ans('هذه الأزرار للأدمن فقط');
     const d = String(q.data || 'p'), chat = q.message.chat.id, mid = q.message.message_id;
     let mm;
+    if ((mm = d.match(/^e([jl]):(\d+)(?::(\w+)(?::(\w+))?)?$/))) return this.edCallback(q, mm[1], +mm[2], mm[3] || '', mm[4] || '', ad, ans);   // 4.1: تعديل الأدمن من البوت
     if ((mm = d.match(/^l([fp]):(\d+)$/))) {   // حقوق ملف
       this.libSetRights(+mm[2], mm[1] === 'f' ? 'free' : 'prot');
       const lbl = mm[1] === 'f' ? '✅ صار مجانياً — يُنشر في المكتبة العامة مع الجولة القادمة' : '⚠️ صار محمياً — يُزال من المكتبة العامة ويبقى في أرشيفك';
@@ -1379,7 +1389,7 @@ export class Db {
       const st = this.subStats(7);
       const bySrc = this.evBy('bot_sub', 30).map(x => `${x.v || 'مباشر'} ${x.n}`).join('، ');
       const recent = this.q(`SELECT name, uname, specs, govs, created, mode FROM bot_subs WHERE active=1 ORDER BY created DESC LIMIT 8`);
-      text = `🤖 مشتركو البوت\n\n✅ فعّالون: ${st.total} • بدؤوا البوت: ${st.started}\n🆕 جدد خلال 7 أيام: ${st.fresh}\n🎯 وصلتهم فرصة هذا الأسبوع: ${st.reached}\n📨 رسائل فرص خلال 7 أيام: ${st.delivered}\n🚪 أوقفوا أو حظروا البوت: ${st.left}${bySrc ? '\n📍 مصدر الاشتراك (30 يوماً): ' + bySrc : ''}\n\nآخر المشتركين:\n` +
+      text = `🤖 مشتركو البوت\n\n✅ فعّالون: ${st.total} • بدؤوا البوت: ${st.started}\n🆕 جدد خلال 7 أيام: ${st.fresh}\n🎯 وصلتهم فرصة هذا الأسبوع: ${st.reached}\n📨 رسائل فرص خلال 7 أيام: ${st.delivered}\n🚪 أوقفوا أو حظروا البوت: ${st.left}${bySrc ? '\n📍 مصدر الاشتراك (30 يوماً): ' + bySrc : ''}\n\n${this.botStats41()}\n\nآخر المشتركين:\n` +
         (recent.map(r => `• ${r.name || ''}${r.uname ? ' @' + r.uname : ''} — ${r.specs === 'all' ? 'كل الاختصاصات' : String(r.specs || '').split(',').map(x => LABELS.specs[x]).filter(Boolean).slice(0, 2).join('، ')} / ${r.govs === 'all' ? 'كل المحافظات' : String(r.govs || '').split(',').map(x => LABELS.govs[x]).filter(Boolean).slice(0, 2).join('، ')}`).join('\n') || '—');
       kb = [[{ text: '🔄 تحديث', callback_data: 'bs' }], back];
     } else if (k === 'lb') {
@@ -1719,6 +1729,24 @@ export class Db {
     this._sl = null;
   }
 
+  // 4.1: «❌ لا تناسب اختصاصي»: كلمات المسمى ← ليس هذا الاختصاص (يُطبَّق عند تكرارها مرتين على إعلانات مختلفة)
+  specUnlearned() {
+    if (!this._su) {
+      let m = {}; try { m = JSON.parse((this.one(`SELECT v FROM meta WHERE k='spec_unlearn'`) || {}).v || '{}'); } catch (_) { /* */ }
+      this._su = []; for (const [w, o] of Object.entries(m)) for (const [sp, n] of Object.entries(o)) if (n >= 2) this._su.push([w, sp]);
+    }
+    return this._su;
+  }
+  specUnlearn(title, sp) {
+    const stop = new Set(['مطلوب', 'مطلوبه', 'وظيفه', 'فرصه', 'للعمل', 'لدي', 'شركه', 'منظمه', 'موسسه', 'في', 'من', 'الي', 'على', 'علي', 'مع', 'and', 'the', 'for', 'with', 'officer', 'assistant', 'مساعد', 'مسوول', 'موظف', 'senior', 'junior', 'اعلان']);
+    const words = [...new Set(norm(title).replace(/[^\p{L}\p{N}\s]+/gu, ' ').split(/\s+/).filter(w => w.length >= 4 && !stop.has(w)))].slice(0, 6);
+    if (!words.length) return;
+    let m = {}; try { m = JSON.parse((this.one(`SELECT v FROM meta WHERE k='spec_unlearn'`) || {}).v || '{}'); } catch (_) { /* */ }
+    for (const w of words) { m[w] = m[w] || {}; m[w][sp] = (m[w][sp] || 0) + 1; }
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('spec_unlearn',?)`, JSON.stringify(m).slice(0, 200000));
+    this._su = null;
+  }
+
   /** الزائر (بلا جلسة صالحة): أحدث GUEST_JOBS وظيفة وGUEST_TENDERS مناقصة فقط، مع عدد المقفل. */
   guestJobs(url) {
     const now = Date.now();
@@ -1877,7 +1905,7 @@ export class Db {
         && !/(مطلوب|شاغر|نعلن عن حاجه|vacanc|job title|position:)/i.test(tn) && this.addLearn(post, text, url, posted, now, true)) return 'learn';
     }
     this.ph('ingest:classify');
-    const c = classify(text, { now: new Date(), links: post.links || [], force: opts.force, deadline: post.deadline || '', sectorHint: post.sector || '', srcName: post.srcName || '', learned: this.specLearned() });
+    const c = classify(text, { now: new Date(), links: post.links || [], force: opts.force, deadline: post.deadline || '', sectorHint: post.sector || '', srcName: post.srcName || '', learned: this.specLearned(), unlearned: this.specUnlearned() });
     if (post.title && post.title.length > 3) c.title = String(post.title).slice(0, 140);
     if (post.org) c.org = String(post.org).slice(0, 80);
     const tinfo = tenderInfo(text, c);
@@ -2109,6 +2137,30 @@ export class Db {
       }
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('weak_fix','1')`);
     }
+    // 4.1: إعادة تصنيف فرص آخر 30 يوماً بالقاموس الجديد (300 في كل دفعة): الاختصاص، المحافظة، والعناوين الخاطئة مثل «من نحن»
+    const s41 = (this.one(`SELECT v FROM meta WHERE k='spec41'`) || {}).v || '0';
+    if (s41 !== 'done' && !this._s41) {
+      this._s41 = true;
+      const now = Date.now(), rows = this.q(`SELECT id, title, text, specs, govs, flags, untitled, edited_at FROM jobs WHERE id > ? AND created > ? AND COALESCE(kind,'job')='job' AND hidden IN (0,5) ORDER BY id LIMIT 300`, +s41, now - 30 * DAY);
+      const fixed = new Set(rows.length ? this.q(`SELECT DISTINCT job_id FROM fixes WHERE job_id BETWEEN ? AND ?`, rows[0].id, rows[rows.length - 1].id).map(x => x.job_id) : []);
+      let ch = 0;
+      for (const r of rows) {
+        const c = classify(r.text || '', { now: new Date(), learned: this.specLearned(), unlearned: this.specUnlearned() });
+        const fl = String(r.flags || '').split(',').filter(Boolean);
+        const lock = fl.includes('sf') || fixed.has(r.id);   // صحّحه أدمن أو مستخدمون ← لا نلمس الاختصاص
+        let title = r.title, specs = r.specs, govs = r.govs;
+        if (!r.edited_at && !c.untitled && c.title !== r.title && (badTitle(r.title) || (c.title.includes(r.title) && c.title.length <= r.title.length + 25))) title = c.title;
+        if (!lock && r.specs !== 'tender' && !r.untitled && c.specs.join(',') !== r.specs) specs = c.specs.join(',');
+        if (!lock && c.govs.join(',') !== r.govs && r.govs !== 'unknown') govs = c.govs.join(',');
+        const nf = fl.filter(x => x !== 'sw'); if (c.weak && !lock) nf.push('sw'); else if (lock && fl.includes('sw')) nf.push('sw');
+        if (title !== r.title || specs !== r.specs || govs !== r.govs || nf.join(',') !== fl.join(',')) {
+          this.run(`UPDATE jobs SET title=?, specs=?, govs=?, flags=?, updated=?, hay=CASE WHEN ?<>title THEN NULL ELSE hay END WHERE id=?`, title, specs, govs, nf.join(',') || null, now, title, r.id);
+          ch++;
+        }
+      }
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('spec41',?)`, rows.length < 300 ? 'done' : String(rows[rows.length - 1].id));
+      if (ch) this.evAdd('spec41', '', ch);
+    }
     if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5') {   // 4.0.18: «تابع منصة … للوظائف 👇»، الهاشتاغات، وعناوين «المسمى الوظيفي | Position»
       this._pfix = true;
       for (const r of this.q(`SELECT id, title, text FROM jobs WHERE created > ?`, Date.now() - 30 * DAY)) {
@@ -2143,7 +2195,7 @@ export class Db {
       this._tfix = true;
       const now = Date.now();
       for (const r of this.q(`SELECT id, title, text, specs, kind FROM jobs WHERE created > ? AND kind='job'`, now - 30 * DAY)) {
-        const c = classify(r.text || '', { now: new Date(), learned: this.specLearned() });
+        const c = classify(r.text || '', { now: new Date(), learned: this.specLearned(), unlearned: this.specUnlearned() });
         if (c.title === r.title && !c.untitled) continue;
         const specs = r.specs === 'other' || c.untitled ? c.specs.join(',') : r.specs;
         this.run(`UPDATE jobs SET title=?, untitled=?, specs=?, updated=?, hay=NULL WHERE id=?`, c.title, c.untitled ? 1 : 0, specs, now, r.id);
@@ -2246,9 +2298,10 @@ export class Db {
   }
 
   applyFix(id, specs, govs, sector) {
-    const j = this.one(`SELECT specs, govs, sector FROM jobs WHERE id=?`, id);
+    const j = this.one(`SELECT specs, govs, sector, flags FROM jobs WHERE id=?`, id);
     if (!j) return;
-    this.run(`UPDATE jobs SET specs=?, govs=?, sector=?, updated=? WHERE id=?`, specs || j.specs, govs || j.govs, sector || j.sector, Date.now(), id);
+    const fl = String(j.flags || '').split(',').filter(x => x && x !== 'sf'); if (specs || govs) fl.push('sf');   // 4.1: صُحِّح يدوياً ← لا تغيّره إعادة التصنيف
+    this.run(`UPDATE jobs SET specs=?, govs=?, sector=?, flags=?, updated=? WHERE id=?`, specs || j.specs, govs || j.govs, sector || j.sector, fl.join(',') || null, Date.now(), id);
   }
 
   /** تعديل عنوان/جهة الإعلان مع حفظ الأصل. org=null يعني «بلا تغيير». */
@@ -3190,7 +3243,7 @@ export class Db {
     try { await this.ensureHook(origin); } catch (_) { /* */ }
     try { out.apk = await this.apkPin(cfg, origin); } catch (e) { out.apk = String(e).slice(0, 100); }
     try { await this.subsDaily(cfg); } catch (_) { /* */ }
-    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5' || (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1' || (this.one(`SELECT v FROM meta WHERE k='weak_fix'`) || {}).v !== '1') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
+    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5' || (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1' || (this.one(`SELECT v FROM meta WHERE k='weak_fix'`) || {}).v !== '1' || (this.one(`SELECT v FROM meta WHERE k='spec41'`) || {}).v !== 'done') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
     out.review = await this.reviewTick();
     try { this.secBackfill(); } catch (_) { /* */ }
     try { await this.srcWeekly(); } catch (_) { /* */ }
@@ -3199,6 +3252,7 @@ export class Db {
     try { this.srcAutoZero(); } catch (_) { /* */ }
     try { await this.libIndexes(); } catch (_) { /* */ }
     out.daily = this.subDaily();
+    try { out.resumed = await this.subAutoResume(); } catch (_) { /* */ }
     if (out.daily) { try { await this.ctx.storage.setAlarm(Date.now() + 5e3); } catch (_) { /* */ } }
     if (!cfg.on) return json({ ...out, off: true });
     try { out.edits = await this.chanEdits(cfg, origin); } catch (_) { /* */ }
@@ -3354,12 +3408,17 @@ export class Db {
     const un = ch && ch.username ? ch.username : '';
     const url = ch && omid ? (un ? `https://t.me/${un}/${omid}` : `https://t.me/c/${String(ch.id).replace(/^-100/, '')}/${omid}`) : '';
     const srcName = ch ? String(ch.title || un || 'تيليغرام').slice(0, 60) : 'تحويل للبوت';
+    // 4.1: ملف من مكتبتنا (المجموعة، القناة، الأرشيف) ← بطاقة تعديل للمشرف، ورابطه للمستخدم
+    if (m.document || m.video || m.audio) { const lid = this.libFind(m, ch, omid); if (lid) { this.evAdd('fwd', 'lib'); return this.libFound(lid, send, ad); } }
+    // 4.1: منشور من قناة وظائفنا نفسها ← الفرصة مباشرة برقم المنشور
+    const ours = this.chanCfg().chat.replace(/^@/, '').toLowerCase();
+    let job = un && un.toLowerCase() === ours && omid ? this.one(`SELECT job_id id FROM chan_posted WHERE msg_id=? LIMIT 1`, omid) : null;
+    let how = job ? 'ours' : '';
     // 1) مطابقة تامة بالرابط
-    let job = url ? this.one(`SELECT id FROM jobs WHERE url IN (?,?) LIMIT 1`, url, url.toLowerCase()) : null;
-    let how = job ? 'link' : '';
+    if (!job && url) { job = this.one(`SELECT id FROM jobs WHERE url IN (?,?) LIMIT 1`, url, url.toLowerCase()); if (job) how = 'link'; }
     // 2) نفس الإعلان من مصدر آخر (رابط التقديم، الرقم المرجعي، الجهة+الموعد+المحافظة)
     if (!job && text.length >= 20) {
-      const c = classify(this.cleanKeep(text), { now: new Date(), links, learned: this.specLearned() });
+      const c = classify(this.cleanKeep(text), { now: new Date(), links, learned: this.specLearned(), unlearned: this.specUnlearned() });
       const { k1, k2 } = dupKeys(c, this.cleanKeep(text));
       job = this.one(`SELECT id FROM jobs WHERE k1=? OR (?<>'' AND k2=?) LIMIT 1`, k1, k2, k2);
       if (!job) { const xk = crossKeys(c, text); if (xk.length) job = this.one(`SELECT job_id id FROM job_keys WHERE k IN (${xk.map(() => '?').join(',')}) AND at>? LIMIT 1`, ...xk, Date.now() - 30 * DAY); }
@@ -3425,8 +3484,166 @@ export class Db {
       `${r.govs && r.govs !== 'unknown' ? '\n📍 ' + String(r.govs).split(',').map(g => (LABELS.govs || {})[g] || g).join('، ') : ''}${r.specs && r.specs !== 'other' ? '\n🏷 ' + String(r.specs).split(',').map(x => (LABELS.specs || {})[x] || x).join('، ') : ''}` +
       `${r.deadline ? '\n⏳ ' + r.deadline : ''}${r.media ? '\n📎 مع مرفق' : ''}\n\n${String(r.text || '').slice(0, 1400)}`;
     const kb = [[{ text: '✅ انشر في القناة والتطبيق', callback_data: `ra:${id}` }, { text: '❌ تجاهل', callback_data: `rr:${id}` }],
-      [{ text: '✏️ عدّل من التطبيق (المراجعة)', url: `${SITE}/j/${id}?c=fwd` }, ...(/^https?:/.test(r.url || '') ? [{ text: '🔗 الأصلي', url: r.url }] : [])]];
+      [{ text: '✏️ تعديل هنا', callback_data: `ej:${id}` }, ...(/^https?:/.test(r.url || '') ? [{ text: '🔗 الأصلي', url: r.url }] : [])]];
     return { text: t, kb };
+  }
+
+  /** 4.1: إحصاءات «فرصي» و«لا تناسب اختصاصي» والإيقاف والتعديل (7 أيام) */
+  botStats41() {
+    const by = k => Object.fromEntries(this.evBy(k, 7).map(x => [x.v, x.n]));
+    const ls = by('bot_list'), st = by('bot_stop'), alt = by('bot_alt'), rs = by('bot_resume'), ed = by('adm_edit');
+    const nf = this.evBy('bot_nf', 7), nfN = nf.reduce((a, x) => a + x.n, 0);
+    const edN = Object.values(ed).reduce((a, x) => a + x, 0);
+    return `📊 آخر 7 أيام:\n📋 «فرصي»: فُتحت ${ls.open || 0} مرة • تصفّح صفحات ${ls.page || 0}` +
+      `\n👎 «لا تناسب اختصاصي»: ${nfN}${nf.length ? ' (' + nf.slice(0, 4).map(x => (LABELS.specs[x.v] || x.v).split(/\s+و|\s/)[0] + ' ' + x.n).join('، ') + ')' : ''} • صُحّح تلقائياً: ${(by('learn_auto').nf3) || 0}` +
+      `\n⏸ إيقاف: كامل ${(st.full || 0) + (st[''] || 0)} • أسبوع ${st.week || 0} • اختاروا بديلاً ${(alt.daily || 0) + (alt.spec || 0)} (ملخص يومي ${alt.daily || 0}، تغيير اختصاص ${alt.spec || 0}) • عادوا ${(rs.manual || 0) + (rs.auto || 0)}` +
+      `\n✏️ تعديلات المشرفين من البوت: ${edN}${edN ? ' (فرص ' + Object.entries(ed).filter(([k]) => k.startsWith('j_')).reduce((a, [, n]) => a + n, 0) + '، ملفات ' + Object.entries(ed).filter(([k]) => k.startsWith('l_')).reduce((a, [, n]) => a + n, 0) + ')' : ''}` +
+      `\n🔁 أعاد القاموس الجديد تصنيف: ${this.evSum('spec41', 30)} فرصة`;
+  }
+
+  // ===== 4.1: تعديل الأدمن من البوت (فرصة أو ملف مكتبة) =====
+  edJobCard(id) {
+    const r = this.one(`SELECT id, title, org, text, specs, govs, hidden, kind, edited_by, edited_at, flags FROM jobs WHERE id=?`, id);
+    if (!r) return { text: 'الفرصة غير موجودة', kb: [] };
+    const lab = (map, v) => String(v || '').split(',').filter(k => k && k !== 'other' && k !== 'unknown').map(k => map[k] || k).join('، ') || '—';
+    const st = r.hidden === 0 ? '👁 ظاهرة' : r.hidden === 5 ? '⏳ بانتظار المراجعة' : r.hidden === 6 ? '⛔ محجوبة' : '🙈 مخفية';
+    const cp = this.one(`SELECT msg_id FROM chan_posted WHERE job_id=? AND skip=0 AND msg_id>0`, id);
+    const t = `✏️ تعديل فرصة #${id}\n\n💼 المسمى: ${this.unNorm(r.text, r.title)}\n🏢 الجهة: ${r.org ? this.unNorm(r.text, r.org) : '—'}\n🎓 الاختصاص: ${lab(LABELS.specs, r.specs)}${/(^|,)sw(,|$)/.test(r.flags || '') ? ' (من نص الإعلان)' : ''}\n📍 المحافظة: ${lab(LABELS.govs, r.govs)}\n${st}${cp ? ' • 📣 منشورة في القناة (تتحدّث تلقائياً)' : ''}` +
+      (r.edited_at ? `\n🕓 آخر تعديل للعنوان: ${String(r.edited_by || '').replace(/@.*/, '')}` : '');
+    const kb = [[{ text: '✏️ المسمى', callback_data: `ej:${id}:t` }, { text: '🏢 الجهة', callback_data: `ej:${id}:o` }],
+      [{ text: '🎓 الاختصاص', callback_data: `ej:${id}:s` }, { text: '📍 المحافظة', callback_data: `ej:${id}:g` }],
+      [r.hidden === 0 || r.hidden === 5 ? { text: '🙈 إخفاء', callback_data: `ej:${id}:h` } : { text: '👁 إظهار', callback_data: `ej:${id}:u` }, { text: '📲 في التطبيق', url: `${SITE}/j/${id}?c=ed` }],
+      [{ text: '✔ تم', callback_data: `ej:${id}:x` }]];
+    return { text: t, kb };
+  }
+  edLibCard(id) {
+    const r = this.one(`SELECT id, title, specs, doctype, lang, rights, hidden, nolib, section, sec, link, gmsg FROM learn WHERE id=?`, id);
+    if (!r) return { text: 'الملف غير موجود', kb: [] };
+    const sp = String(r.specs || '').split(',').filter(Boolean).map(k => LABELS.specs[k] || k).join('، ') || '—';
+    const L = { ar: 'عربي', en: 'إنجليزي', 'ar,en': 'عربي/إنجليزي' }, R = { free: '✅ مجاني (يُنشر في المكتبة)', prot: '⚠️ محمي (أرشيف فقط)', unk: '❔ غير معروف' };
+    const t = `✏️ تعديل ملف #${id}\n\n📘 العنوان: ${r.title}\n🎓 الاختصاص: ${sp}\n📄 النوع: ${r.doctype || 'ملف'}\n🌐 اللغة: ${L[r.lang] || 'عربي'}\n🔐 الحقوق: ${R[r.rights || 'unk']}\n${r.section || r.sec ? '📁 القسم: ' + String(r.section || r.sec).slice(0, 60) + '\n' : ''}${r.hidden ? '🙈 مخفي' : '👁 ظاهر'}${r.gmsg ? ' • منشور في مجموعة المكتبة (يتحدّث وصفه مع الجولة القادمة)' : ''}`;
+    const kb = [[{ text: '✏️ العنوان', callback_data: `el:${id}:t` }, { text: '🎓 الاختصاص', callback_data: `el:${id}:s` }],
+      [{ text: '📄 النوع', callback_data: `el:${id}:d` }, { text: '🌐 اللغة', callback_data: `el:${id}:l` }],
+      [{ text: r.rights === 'free' ? '⚠️ اجعله محمياً' : '✅ اجعله مجانياً', callback_data: `el:${id}:r` }, r.hidden ? { text: '👁 إظهار', callback_data: `el:${id}:u` } : { text: '🙈 إخفاء', callback_data: `el:${id}:h` }],
+      ...(/^https?:/.test(r.link || '') ? [[{ text: '🔗 الملف', url: r.link }]] : []),
+      [{ text: '✔ تم', callback_data: `el:${id}:x` }]];
+    return { text: t, kb };
+  }
+  edLibTouch(id) {   // تعديل ملف ← تحديث وصفه في مجموعة المكتبة وفهارس المواضيع
+    this.run(`UPDATE learn SET recap=1 WHERE id=? AND gmsg>0`, id);
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_idx_dirty','1')`);
+    const g = this.one(`SELECT gtopic FROM learn WHERE id=?`, id); if (g && g.gtopic) this.run(`UPDATE lib_topics SET dirty=1 WHERE key=?`, g.gtopic);
+  }
+  async edCallback(q, kind, id, act, arg, ad, ans) {
+    const chat = q.message.chat.id, mid = q.message.message_id, who = ad.email;
+    const show = v => this.botShow(chat, act === '' && !/^✏️ تعديل/.test(q.message.text || '') ? null : mid, v.text, v.kb);
+    const grid = (items, pre, on) => { const rows = []; for (let i = 0; i < items.length; i += 2) rows.push(items.slice(i, i + 2).map(([k, n]) => ({ text: (on(k) ? '✅ ' : '') + n, callback_data: pre + k }))); return rows; };
+    if (act === 'x') { await ans('✔'); return this.tgApi('editMessageReplyMarkup', { chat_id: chat, message_id: mid, reply_markup: { inline_keyboard: [] } }); }
+    if (act === 't' || act === 'o') {
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'ed_wait_' + chat, JSON.stringify({ t: kind, id, f: act, at: Date.now() }));
+      await ans();
+      return this.tgApi('sendMessage', { chat_id: chat, text: act === 't' ? `✏️ أرسل ${kind === 'j' ? 'المسمى الوظيفي' : 'عنوان الملف'} الجديد في رسالة واحدة (خلال 15 دقيقة):` : '🏢 أرسل اسم الجهة الجديد (أو «-» لحذفه):', reply_markup: { force_reply: true } });
+    }
+    if (kind === 'j') {
+      const r = this.one(`SELECT id, title, specs, govs, flags, hidden FROM jobs WHERE id=?`, id);
+      if (!r) return ans('الفرصة غير موجودة');
+      const lock = f => { const fl = String(r.flags || '').split(',').filter(x => x && x !== 'sf' && x !== 'sw'); fl.push('sf'); return fl.join(','); };
+      if (act === 's') {
+        const cur = String(r.specs || '').split(',').filter(x => x && x !== 'other');
+        if (arg) {
+          const nx = arg === 'tender' ? ['tender'] : cur.filter(x => x !== 'tender').includes(arg) ? cur.filter(x => x !== arg && x !== 'tender') : [...cur.filter(x => x !== 'tender'), arg];
+          const csv = nx.length ? nx.join(',') : 'other';
+          if (arg !== 'tender') { if (nx.includes(arg)) { try { this.specLearn(id, csv); } catch (_) { /* */ } } else { try { this.specUnlearn(r.title, arg); } catch (_) { /* */ } } }
+          this.run(`UPDATE jobs SET specs=?, kind=CASE WHEN ?='tender' THEN 'tender' WHEN kind='tender' THEN 'job' ELSE kind END, flags=?, updated=? WHERE id=?`, csv, csv, lock(), Date.now(), id);
+          this.evAdd('adm_edit', 'j_spec'); r.specs = csv;
+        }
+        await ans(arg ? '✔ حُفظ' : '');
+        const has = k => String(r.specs || '').split(',').includes(k);
+        return this.botShow(chat, mid, `🎓 اختصاص الفرصة #${id} — اضغط للتفعيل أو الإلغاء (يُحفظ فوراً):`, [...grid(SPECS.map(x => [x.id, x.name]), `ej:${id}:s:`, has), [{ text: (has('tender') ? '✅ ' : '') + '📑 مناقصة', callback_data: `ej:${id}:s:tender` }], [{ text: '⬅ رجوع للبطاقة', callback_data: `ej:${id}:b` }]]);
+      }
+      if (act === 'g') {
+        if (arg) {
+          const cur = String(r.govs || '').split(',').filter(x => x && x !== 'unknown');
+          const nx = cur.includes(arg) ? cur.filter(x => x !== arg) : [...cur, arg];
+          this.run(`UPDATE jobs SET govs=?, flags=?, updated=? WHERE id=?`, nx.length ? nx.join(',') : 'unknown', lock(), Date.now(), id);
+          this.evAdd('adm_edit', 'j_gov'); r.govs = nx.join(',');
+        }
+        await ans(arg ? '✔ حُفظ' : '');
+        const has = k => String(r.govs || '').split(',').includes(k);
+        return this.botShow(chat, mid, `📍 محافظة الفرصة #${id} — اضغط للتفعيل أو الإلغاء:`, [...grid(Object.entries(LABELS.govs).filter(([k]) => k !== 'unknown'), `ej:${id}:g:`, has), [{ text: '⬅ رجوع للبطاقة', callback_data: `ej:${id}:b` }]]);
+      }
+      if (act === 'h') { this.killNote(id, '✏️ إخفاء من بطاقة التعديل في البوت', who); await this.jobKill(id); this.evAdd('adm_edit', 'j_hide'); await ans('🙈 أُخفيت وحُذف منشورها من القناة'); }
+      if (act === 'u') {
+        this.run(`UPDATE jobs SET hidden=0, flag_ok=1, unhid=?, updated=? WHERE id=?`, Date.now(), Date.now(), id);
+        this.run(`DELETE FROM flags WHERE job_id=?`, id); this.run(`DELETE FROM meta WHERE k=?`, 'kill_' + id);
+        this.evAdd('adm_edit', 'j_show'); this.evAdd('restored', 'edit'); await ans('👁 ظهرت في التطبيق');
+      }
+      if (!['h', 'u'].includes(act)) await ans();
+      return show(this.edJobCard(id));
+    }
+    // ملف مكتبة
+    const r = this.one(`SELECT id, title, specs, doctype, lang, rights, hidden FROM learn WHERE id=?`, id);
+    if (!r) return ans('الملف غير موجود');
+    if (act === 's') {
+      const cur = String(r.specs || '').split(',').filter(Boolean);
+      if (arg) {
+        const nx = cur.includes(arg) ? cur.filter(x => x !== arg) : [...cur, arg];
+        this.run(`UPDATE learn SET specs=? WHERE id=?`, nx.length ? ',' + nx.join(',') + ',' : '', id);
+        this.edLibTouch(id); this.evAdd('adm_edit', 'l_spec'); r.specs = ',' + nx.join(',') + ',';
+      }
+      await ans(arg ? '✔ حُفظ' : '');
+      const has = k => String(r.specs || '').split(',').includes(k);
+      return this.botShow(chat, mid, `🎓 اختصاص الملف #${id} — اضغط للتفعيل أو الإلغاء:`, [...grid(SPECS.map(x => [x.id, x.name]), `el:${id}:s:`, has), [{ text: '⬅ رجوع للبطاقة', callback_data: `el:${id}:b` }]]);
+    }
+    if (act === 'd') {
+      const T = ['كتاب', 'دليل', 'دورة', 'نموذج', 'أسئلة', 'ملف'];
+      const nx = T[(T.indexOf(r.doctype || 'ملف') + 1) % T.length];
+      this.run(`UPDATE learn SET doctype=? WHERE id=?`, nx, id); this.edLibTouch(id); this.evAdd('adm_edit', 'l_type'); await ans('📄 ' + nx);
+    } else if (act === 'l') {
+      const T = ['ar', 'en', 'ar,en'], nx = T[(T.indexOf(r.lang || 'ar') + 1) % T.length];
+      this.run(`UPDATE learn SET lang=? WHERE id=?`, nx, id); this.edLibTouch(id); this.evAdd('adm_edit', 'l_lang'); await ans('🌐 ' + { ar: 'عربي', en: 'إنجليزي', 'ar,en': 'عربي/إنجليزي' }[nx]);
+    } else if (act === 'r') {
+      this.libSetRights(id, r.rights === 'free' ? 'prot' : 'free'); this.edLibTouch(id); this.evAdd('adm_edit', 'l_rights'); await ans(r.rights === 'free' ? '⚠️ صار محمياً — يُزال من المكتبة العامة' : '✅ صار مجانياً — يُنشر في المكتبة');
+    } else if (act === 'h' || act === 'u') {
+      this.run(`UPDATE learn SET hidden=? WHERE id=?`, act === 'h' ? 1 : 0, id); this.edLibTouch(id); this.evAdd('adm_edit', act === 'h' ? 'l_hide' : 'l_show'); await ans(act === 'h' ? '🙈 أُخفي ويُزال من المكتبة' : '👁 ظهر');
+    } else await ans();
+    return show(this.edLibCard(id));
+  }
+  async edText(chat, w, text, ad, send) {
+    text = String(text || '').trim();
+    try {
+      if (w.t === 'j') {
+        if (w.f === 't') { if (text.length < 3 || text.length > 140) return send('❌ المسمى من 3 إلى 140 حرفاً. اضغط «✏️ المسمى» وأعد المحاولة.'); this.editJob(w.id, text, null, ad.email, 'bot'); this.run(`UPDATE jobs SET untitled=0, hay=NULL WHERE id=?`, w.id); this.evAdd('adm_edit', 'j_title'); }
+        else { this.editJob(w.id, '', text === '-' ? '' : text.slice(0, 80), ad.email, 'bot'); this.evAdd('adm_edit', 'j_org'); }
+        const v = this.edJobCard(w.id);
+        return this.tgApi('sendMessage', { chat_id: chat, text: '✔ حُفظ' + (this.one(`SELECT 1 x FROM chan_posted WHERE job_id=? AND skip=0 AND msg_id>0`, w.id) ? '، ومنشور القناة يتحدّث خلال دقائق' : '') + '\n\n' + v.text, reply_markup: { inline_keyboard: v.kb } });
+      }
+      if (text.length < 3 || text.length > 120) return send('❌ العنوان من 3 إلى 120 حرفاً. اضغط «✏️ العنوان» وأعد المحاولة.');
+      this.run(`UPDATE learn SET title=?, hay=NULL WHERE id=?`, text, w.id); this.edLibTouch(w.id); this.evAdd('adm_edit', 'l_title');
+      const v = this.edLibCard(w.id);
+      return this.tgApi('sendMessage', { chat_id: chat, text: '✔ حُفظ\n\n' + v.text, reply_markup: { inline_keyboard: v.kb } });
+    } catch (e) { return send('❌ ' + (e.message || e)); }
+  }
+  /** ملف محوَّل: هل هو من مكتبتنا؟ (الأرشيف/القناة/المجموعة برقم المنشور، أو معرّف الملف الثابت، أو العنوان في الوصف) */
+  libFind(m, ch, omid) {
+    const L = this.libCfg(), g = this.libGroup().toLowerCase(), d = m.document || m.video || m.audio;
+    if (ch && omid) {
+      if (String(ch.id) === String(L.archive)) { const r = this.one(`SELECT id FROM learn INDEXED BY learn_arch WHERE arch=? LIMIT 1`, omid); if (r) return r.id; }
+      const un = String(ch.username || '').toLowerCase();
+      if (un && (un === String(L.lib).toLowerCase() || un === g)) { const r = this.one(`SELECT id FROM learn WHERE link=? LIMIT 1`, `https://t.me/${ch.username}/${omid}`) || (un === g ? this.one(`SELECT id FROM learn INDEXED BY learn_gm WHERE gmsg=? LIMIT 1`, omid) : null); if (r) return r.id; }
+    }
+    if (d && d.file_unique_id) { const r = this.one(`SELECT id FROM learn INDEXED BY learn_fuid WHERE fuid=? LIMIT 1`, d.file_unique_id); if (r) return r.id; }
+    const cap = String(m.caption || '').split('\n')[0];
+    if (/^📘\s*/.test(cap)) {
+      const r = this.one(`SELECT id FROM learn WHERE title=? AND arch>0 LIMIT 1`, cap.replace(/^📘\s*/, '').trim());
+      if (r) { if (d && d.file_unique_id) this.run(`UPDATE learn SET fuid=? WHERE id=? AND fuid IS NULL`, d.file_unique_id, r.id); return r.id; }
+    }
+    return 0;
+  }
+  libFound(id, send, ad) {
+    if (ad) { const v = this.edLibCard(id); return send(v.text, v.kb); }
+    const r = this.one(`SELECT title, link, rights, hidden FROM learn WHERE id=?`, id) || {};
+    return send(`📚 هذا الملف من مكتبة «وظيفتي»: ${r.title || ''}` + (r.rights === 'free' && !r.hidden && /^https?:/.test(r.link || '') ? `\n${r.link}` : ''));
   }
 
   killNote(id, why, by) { try { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'kill_' + id, JSON.stringify({ why, by: ((this.one(`SELECT name FROM accounts WHERE email=?`, String(by || '')) || {}).name || String(by || '').replace(/@.*/, '')).slice(0, 40), at: Date.now() })); } catch (_) { /* */ } }
@@ -3455,8 +3672,9 @@ export class Db {
     const today = new Date(Date.now() + 3 * 3600e3).toISOString().slice(0, 10);
     const ago = t => { const h = Math.round((Date.now() - t) / 3600e3); return h < 1 ? 'قبل قليل' : h < 24 ? `منذ ${h} ساعة` : `منذ ${Math.round(h / 24)} يوم`; };
     const chan = this.chanCfg().chat.replace(/^@/, '');
-    const head = `${how === 'link' ? '✅ هذا الإعلان عندنا' : '✅ هذا الإعلان عندنا (نفس الإعلان من مصدر آخر)'}\n💼 ${String(this.unNorm(r.text, r.title) || '').slice(0, 100)}\n\n`;
+    const head = `${how === 'ours' ? '✅ هذا منشور من قناتنا' : how === 'link' ? '✅ هذا الإعلان عندنا' : '✅ هذا الإعلان عندنا (نفس الإعلان من مصدر آخر)'}\n💼 ${String(this.unNorm(r.text, r.title) || '').slice(0, 100)}\n\n`;
     const kb = [[{ text: '📲 في التطبيق', url: `${SITE}/j/${id}?c=fwd` }]];
+    if (ad) kb.push([{ text: '✏️ تعديل (المسمى، الاختصاص، المحافظة…)', callback_data: `ej:${id}` }]);
     let st;
     if (cp && cp.msg_id > 0 && !cp.skip) { st = `📣 منشور في القناة ${ago(cp.at)}.`; kb[0].unshift({ text: '📣 في القناة', url: `https://t.me/${chan}/${cp.msg_id}` }); }
     else if (r.hidden === 5) st = '⏳ موجود وبانتظار المراجعة قبل النشر.';
@@ -3959,12 +4177,21 @@ export class Db {
     }
     // ما يجب حذفه من المجموعة: صار محمياً/محجوباً/مخفياً
     const drop = [...drop0.slice(0, 100), ...(full || (this.one(`SELECT v FROM meta WHERE k='lib_dropchk'`) || {}).v !== this.dayDm() ? (this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_dropchk',?)`, this.dayDm()), this.q(`SELECT id, gmsg FROM learn INDEXED BY learn_gm WHERE gmsg>0 AND (rights<>'free' OR hidden<>0 OR nolib=1) LIMIT 100`)) : [])];
+    // 4.1: ملفات عدّلها المشرف من البوت: وصف جديد، أو نقل لموضوع آخر، أو حذف من المجموعة
+    const recap = [];
+    for (const r of this.q(`SELECT ${cols}, hidden FROM learn INDEXED BY learn_recap WHERE recap=1 LIMIT 40`)) {
+      if (!r.gmsg) { this.run(`UPDATE learn SET recap=0 WHERE id=?`, r.id); continue; }
+      const tk = r.rights === 'free' && !r.hidden && r.arch > 0 ? this.topicFor(r) : null;
+      if (!tk) { if (!drop.some(x => x.id === r.id)) drop.push({ id: r.id, gmsg: r.gmsg }); continue; }
+      if (tk !== r.gtopic) { const th = await this.topicThread(tk, botFail); if (th) out.push({ id: r.id, arch: r.arch, thread: th, topic: tk, old: r.gmsg, caption: this.libCaption(r) }); continue; }
+      recap.push({ id: r.id, gmsg: r.gmsg, caption: this.libCaption(r) });
+    }
     const hide = (this.one(`SELECT v FROM meta WHERE k='lib_group_hidden'`) || {}).v !== g && +((this.one(`SELECT v FROM meta WHERE k='lib_group_hide_try'`) || {}).v || 0) < Date.now() - DAY;
     // 4.0.14: العدد المتبقي: من الصفوف المقروءة إن كانت أقل من الحد، وإلا عدّ مخزّن يُحدَّث كل 6 ساعات
     let left;
     if (!full && rows.length < 400) left = rows.length;
     else { const lc = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_left'`) || {}).v || '{}'); if (Date.now() - (lc.at || 0) < 6 * 3600e3) left = lc.n; else { left = (this.one(`SELECT COUNT(*) n FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL`) || {}).n || 0; this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_left',?)`, JSON.stringify({ n: left, at: Date.now() })); } }
-    return { group: g, post: out, drop, hide: hide ? 1 : 0, left, focus: this.libFocus() ? 1 : 0, need: [...need].map(([key, title]) => ({ key, title })), err: botFail ? (this.one(`SELECT v FROM meta WHERE k='lib_group_err'`) || {}).v || '' : '' };
+    return { group: g, post: out, drop, recap, hide: hide ? 1 : 0, left, focus: this.libFocus() ? 1 : 0, need: [...need].map(([key, title]) => ({ key, title })), err: botFail ? (this.one(`SELECT v FROM meta WHERE k='lib_group_err'`) || {}).v || '' : '' };
   }
   async libGroupDone(b) {
     const g = this.libGroup();
@@ -3972,10 +4199,12 @@ export class Db {
     for (const x of b.topics || []) if (x.key && +x.thread) { this.run(`INSERT OR REPLACE INTO lib_topics(key,title,thread,chat,n,dirty,created) VALUES(?,?,?,?,0,1,?)`, String(x.key), this.topicTitle(String(x.key)), +x.thread, g, Date.now()); this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_home_dirty','1')`); this.evAdd('lib_topic', 'rdr'); }
     if ((b.topics || []).length) return json({ ok: true });
     for (const x of b.posted || []) {
-      this.run(`UPDATE learn SET gmsg=?, gtopic=?, link=? WHERE id=?`, +x.gmsg, String(x.topic), `https://t.me/${g}/${+x.gmsg}`, +x.id);
+      this.run(`UPDATE learn SET gmsg=?, gtopic=?, link=?, recap=0 WHERE id=?`, +x.gmsg, String(x.topic), `https://t.me/${g}/${+x.gmsg}`, +x.id);
       this.run(`UPDATE lib_topics SET dirty=1 WHERE key=?`, String(x.topic)); n++;
     }
-    for (const id of b.dropped || []) this.run(`UPDATE learn SET gmsg=NULL, gtopic=NULL, link=url WHERE id=?`, +id);
+    for (const id of b.dropped || []) this.run(`UPDATE learn SET gmsg=NULL, gtopic=NULL, link=url, recap=0 WHERE id=?`, +id);
+    for (const id of b.recapped || []) this.run(`UPDATE learn SET recap=0 WHERE id=?`, +id);
+    if ((b.recapped || []).length) this.evAdd('lib_recap', '', b.recapped.length);
     if (b.hidden === 1) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_group_hidden',?)`, g);
     if (b.hidden === 0) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_group_hide_try',?)`, String(Date.now()));
     if (n) this.evAdd('lib_group', '', n);
@@ -4585,16 +4814,29 @@ export class Db {
       const rows = [];
       for (let i = 0; i < G.length; i += 2) rows.push(G.slice(i, i + 2).map(([k, n]) => ({ text: (all || has(s.govs, k) ? '✅ ' : '') + n, callback_data: 'u:gv:' + k })));
       rows.push([{ text: lbl(has(s.govs, 'remote'), '💻 عن بُعد'), callback_data: 'u:gv:remote' }, { text: lbl(all, '🇸🇾 كل المحافظات'), callback_data: 'u:gv:all' }]);
-      rows.push([{ text: '➡ رجوع', callback_data: 'u:edit' }, { text: 'التالي ⬅', callback_data: 'u:next2' }]);
+      rows.push([{ text: '➡ رجوع', callback_data: 'u:edsp' }, { text: 'التالي ⬅', callback_data: 'u:next2' }]);
       const pg = all ? ['كل المحافظات'] : String(s.govs || '').split(',').filter(Boolean).map(k => LABELS.govs[k]).filter(Boolean);
       return { text: '2️⃣ اختر محافظتك (أو أكثر) ثم اضغط «التالي»:\n\n' + (pg.length ? '✅ اخترت: ' + pg.join('، ') : 'لم تختر شيئاً بعد.'), kb: rows };
     }
+    // 4.1: الإعدادات (زر الإيقاف هنا لا في الواجهة) وبدائل قبل الإيقاف
+    if (step === 'set') return { text: '⚙️ اشتراكك\n\n' + this.subSummary(s), kb: [
+      [{ text: '🎓 الاختصاص والمحافظة', callback_data: 'u:edsp' }],
+      [{ text: '🔔 طريقة وصول الفرص', callback_data: 'u:edmd' }],
+      [s.active ? { text: '⏸ إيقاف الإشعارات', callback_data: 'u:stopask' } : { text: '▶ تشغيل الإشعارات', callback_data: 'u:resume' }],
+      [{ text: '⬅ رجوع', callback_data: 'u:back' }]] };
+    if (step === 'stopask') return { text: 'قبل أن توقف الإشعارات، ربما يناسبك أحد هذه 👇', kb: [
+      ...(s.mode !== 'daily' ? [[{ text: '🌙 ملخص واحد يومياً بدل كل فرصة', callback_data: 'u:alt:daily' }]] : []),
+      [{ text: '🎯 غيّر اختصاصك أو محافظتك', callback_data: 'u:alt:spec' }],
+      [{ text: '⏸ أوقف أسبوعاً فقط', callback_data: 'u:wk' }],
+      [{ text: '⛔ إيقاف كامل', callback_data: 'u:stop' }],
+      [{ text: '⬅ رجوع', callback_data: 'u:edit' }]] };
     if (step === 'mode') return { text: '3️⃣ متى تصلك الفرص؟', kb: [[{ text: '⚡ فوراً — كل فرصة لحظة نشرها', callback_data: 'u:md:instant' }], [{ text: '🌙 ملخص واحد يومياً مساءً', callback_data: 'u:md:daily' }], [{ text: '➡ رجوع', callback_data: 'u:next1' }]] };
     // done / status
     const chan = this.chanCfg().chat.replace(/^@/, '');
     return {
-      text: (s.active ? '✅ اشتراكك فعّال — ستصلك فرص اختصاصك هنا:\n\n' : '⏸ اشتراكك متوقف.\n\n') + this.subSummary(s) + '\n\n⚠️ لا تدفع أي مبلغ مقابل وظيفة، وبلّغنا عن أي إعلان مشبوه.',
-      kb: [[{ text: '⚙️ تعديل اشتراكي', callback_data: 'u:edit' }, { text: s.active ? '⏸ إيقاف مؤقت' : '▶ تشغيل', callback_data: s.active ? 'u:stop' : 'u:resume' }],
+      text: (s.active ? '✅ اشتراكك فعّال — ستصلك فرص اختصاصك هنا:\n\n' : `⏸ اشتراكك متوقف${s.pause_until > Date.now() ? ' حتى ' + new Date(+s.pause_until + 3 * 3600e3).toISOString().slice(5, 10).split('-').reverse().join('-') + ' ثم يعود تلقائياً' : ''}.\n\n`) + this.subSummary(s) + '\n\n⚠️ لا تدفع أي مبلغ مقابل وظيفة، وبلّغنا عن أي إعلان مشبوه.',
+      kb: [[{ text: '📋 فرصي — كل الفرص المناسبة لي', callback_data: 'u:ls:0' }],
+        [{ text: '⚙️ تعديل اشتراكي', callback_data: 'u:edit' }, ...(s.active ? [] : [{ text: '▶ تشغيل', callback_data: 'u:resume' }])],
         [{ text: '📚 مكتبة اختصاصك (ملفات ودورات مجانية)', callback_data: 'u:lib:0' }],
         [{ text: '📲 تطبيق وظيفتي (تتبّع طلباتك، سيرتك، تذكيرات)', callback_data: 'u:apk' }],
         [{ text: '📣 قناة كل الفرص', url: `https://t.me/${chan}` }, { text: '↗ شارك البوت', url: `https://t.me/share/url?url=${encodeURIComponent(this.botLink('share'))}&text=${encodeURIComponent('فرص عمل سوريا حسب اختصاصك ومحافظتك تصلك على تيليغرام مجاناً 👇')}` }]],
@@ -4626,7 +4868,18 @@ export class Db {
     if (act === 'sp') { this.run(`UPDATE bot_subs SET specs=? WHERE tg_id=?`, arg === 'all' ? (s.specs === 'all' ? '' : 'all') : tog(s.specs, arg), id); step = 'specs'; }
     else if (act === 'tn') { this.run(`UPDATE bot_subs SET tenders=? WHERE tg_id=?`, s.tenders ? 0 : 1, id); step = 'specs'; }
     else if (act === 'gv') { this.run(`UPDATE bot_subs SET govs=? WHERE tg_id=?`, arg === 'all' ? (s.govs === 'all' ? '' : 'all') : tog(s.govs, arg), id); step = 'govs'; }
-    else if (act === 'edit') step = 'specs';
+    else if (act === 'edit') step = s.specs || s.tenders ? 'set' : 'specs';
+    else if (act === 'edsp') step = 'specs';
+    else if (act === 'edmd') step = 'mode';
+    else if (act === 'stopask') step = 'stopask';
+    else if (act === 'alt') {
+      this.evAdd('bot_alt', arg === 'daily' ? 'daily' : 'spec');
+      if (arg === 'daily') { this.run(`UPDATE bot_subs SET mode='daily' WHERE tg_id=?`, id); await this.tgApi('answerCallbackQuery', { callback_query_id: q.id, text: '🌙 ستصلك الفرص في ملخص واحد مساءً' }); }
+      step = arg === 'daily' ? 'done' : 'specs';
+    } else if (act === 'wk') { this.run(`UPDATE bot_subs SET active=0, pause_until=? WHERE tg_id=?`, Date.now() + 7 * DAY, id); this.evAdd('bot_stop', 'week'); }
+    else if (act === 'ls' || act === 'pg') { await this.tgApi('answerCallbackQuery', { callback_query_id: q.id }); return this.subList(s, +arg || 0, chat, mid, act === 'ls' && !(+arg), this.tgAdmin(id)); }
+    else if (act === 'nop') { await this.tgApi('answerCallbackQuery', { callback_query_id: q.id }); return; }
+    else if (act === 'nf') return this.subNotFit(q, s, +arg);
     else if (act === 'next1') {
       if (!s.specs && !s.tenders) { await this.tgApi('answerCallbackQuery', { callback_query_id: q.id, text: 'اختر اختصاصاً واحداً على الأقل', show_alert: true }); return; }
       step = 'govs';
@@ -4640,9 +4893,9 @@ export class Db {
       step = 'done';
       s = this.subGet(id);
       await this.tgApi('answerCallbackQuery', { callback_query_id: q.id, text: '✅ تم! ستصلك فرص اختصاصك هنا' });
-      await this.subWelcomeJobs(s, chat);
-    } else if (act === 'stop') { this.run(`UPDATE bot_subs SET active=0 WHERE tg_id=?`, id); this.evAdd('bot_stop'); }
-    else if (act === 'resume') this.run(`UPDATE bot_subs SET active=1 WHERE tg_id=?`, id);
+      await this.subList(s, 0, chat, 0, true, this.tgAdmin(id));
+    } else if (act === 'stop') { this.run(`UPDATE bot_subs SET active=0, pause_until=0 WHERE tg_id=?`, id); this.evAdd('bot_stop', 'full'); }
+    else if (act === 'resume') { this.run(`UPDATE bot_subs SET active=1, pause_until=0 WHERE tg_id=?`, id); this.evAdd('bot_resume', 'manual'); }
     else if (act === 'lib') {
       await this.tgApi('answerCallbackQuery', { callback_query_id: q.id });
       const [pg0, sid] = String(arg || '0').split('.');
@@ -4672,17 +4925,111 @@ export class Db {
   }
 
   /** هل الفرصة تناسب المشترك؟ */
-  subMatch(s, j) {
+  subMatch(s, j) { return this.subScore(s, j) > 0; }
+
+  /** 4.1: درجة المطابقة (0 = لا تناسب): الاختصاص من المسمى أقوى من نص الإعلان، والمحافظة المختارة بالاسم أقوى من «كل سوريا» */
+  subScore(s, j) {
     const has = (csv, k) => String(csv || '').split(',').includes(k);
     const jg = String(j.govs || '').split(',').filter(Boolean);
-    const govOk = s.govs === 'all' ? !jg.includes('abroad') : (jg.includes('all') || jg.some(g => has(s.govs, g)));
-    if (j.kind === 'tender') return !!s.tenders && (govOk || jg.length === 0 || jg.includes('unknown'));
-    if (!s.specs) return false;
+    const govExact = s.govs !== 'all' && jg.some(g => has(s.govs, g));
+    const govOk = s.govs === 'all' ? !jg.includes('abroad') : (jg.includes('all') || govExact);
+    if (j.kind === 'tender') return s.tenders && (govOk || jg.length === 0 || jg.includes('unknown')) ? 1 + (govExact ? 1 : 0) : 0;
+    if (!s.specs || !govOk) return 0;
     const js = String(j.specs || '').split(',').filter(x => x && x !== 'other');
     // 3.9: إعلان عام بأكثر من 3 اختصاصات لا يُحسب مطابقاً لاختصاص بعينه؛ وبلا مسمى واضح لا يُرسل
-    if (j.untitled || (s.specs !== 'all' && js.length > 3)) return false;
-    const specOk = s.specs === 'all' || js.some(x => has(s.specs, x));
-    return specOk && govOk;
+    if (j.untitled || (s.specs !== 'all' && js.length > 3)) return 0;
+    if (s.specs === 'all') return 1 + (govExact ? 1 : 0);
+    const weak = /(^|,)sw(,|$)/.test(j.flags || '');
+    // 4.1: اختصاص مأخوذ من نص الإعلان (لا من المسمى) يطابق فقط إن كان اختصاصه الأول
+    const hit = weak ? (js[0] && has(s.specs, js[0]) ? [js[0]] : []) : js.filter(x => has(s.specs, x));
+    if (!hit.length) return 0;
+    return (weak ? 1 : 3) + (has(s.specs, js[0]) ? 1 : 0) + (govExact ? 1 : 0);
+  }
+
+  /** 4.1: «📋 فرصي» — كل الفرص المطابقة خلال 7 أيام، 10 في الصفحة، الأنسب ثم الأحدث، في رسالة واحدة تتبدّل */
+  subListIds(s, fresh) {
+    const key = 'pl_' + s.tg_id;
+    if (!fresh) { try { const c = JSON.parse((this.one(`SELECT v FROM meta WHERE k=?`, key) || {}).v || 'null'); if (c && Date.now() - c.at < 30 * 60e3) return c.ids; } catch (_) { /* */ } }
+    const today = this.dayDm();
+    const nope = new Set(this.q(`SELECT DISTINCT job_id FROM spec_votes WHERE uid=? AND at>?`, String(s.tg_id), Date.now() - 8 * DAY).map(x => x.job_id));
+    const rows = this.q(`SELECT j.id, j.specs, j.govs, j.flags, j.kind, j.untitled, j.deadline, p.at pat FROM chan_posted p JOIN jobs j ON j.id=p.job_id
+      WHERE p.skip=0 AND p.at>? AND j.hidden=0 ORDER BY p.at DESC LIMIT 900`, Date.now() - 7 * DAY);
+    const ids = rows.filter(j => !nope.has(j.id) && !(j.deadline && j.deadline < today)).map(j => [j.id, this.subScore(s, j), j.pat]).filter(x => x[1] > 0)
+      .sort((a, b) => b[1] - a[1] || b[2] - a[2]).map(x => x[0]).slice(0, 300);
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, key, JSON.stringify({ at: Date.now(), ids }));
+    return ids;
+  }
+  async subList(s, page, chat, mid, fresh, ad) {
+    const ids = this.subListIds(s, fresh), per = 10, pages = Math.max(1, Math.ceil(ids.length / per));
+    page = Math.min(Math.max(0, page), pages - 1);
+    this.evAdd('bot_list', page ? 'page' : 'open');
+    const back = [{ text: '⚙️ اشتراكي', callback_data: 'u:back' }];
+    if (!ids.length) {
+      const t = '🔎 لا توجد فرص مطابقة لاختصاصك ومحافظتك خلال آخر 7 أيام.\nستصلك هنا فور نشرها، ويمكنك توسيع اختياراتك من «⚙️ اشتراكي».';
+      return mid ? this.botShow(chat, mid, t, [back]) : this.tgApi('sendMessage', { chat_id: chat, text: t, reply_markup: { inline_keyboard: [back] } });
+    }
+    const pid = ids.slice(page * per, page * per + per);
+    const byId = new Map(this.q(`SELECT id, title, org, text, govs, deadline, kind, created FROM jobs WHERE id IN (${pid.map(() => '?').join(',')})`, ...pid).map(r => [r.id, r]));
+    const { esc } = this.chanFmt();
+    const ago = t => { const h = Math.round((Date.now() - t) / 3600e3); return h < 1 ? 'الآن' : h < 24 ? `منذ ${h} ساعة` : h < 48 ? 'أمس' : `منذ ${Math.round(h / 24)} أيام`; };
+    const gv = v => String(v || '').split(',').filter(k => k && !['unknown'].includes(k)).map(k => LABELS.govs[k]).filter(Boolean).slice(0, 2).join('، ');
+    const dl = d => d ? d.slice(5).split('-').reverse().join('-') : '';
+    const items = pid.map((id, i) => {
+      const r = byId.get(id); if (!r) return '';
+      const title = this.cleanText(this.unNorm(r.text, r.title)).slice(0, 90), org = r.org ? this.cleanText(this.unNorm(r.text, r.org)).slice(0, 40) : '';
+      const meta = [org && '🏢 ' + esc(org), gv(r.govs) && '📍 ' + esc(gv(r.govs)), '🕒 ' + ago(r.created)].filter(Boolean).join(' • ');
+      return `<b>${page * per + i + 1}. ${r.kind === 'tender' ? '📑 ' : ''}${esc(title)}</b>\n${meta}\n${r.deadline ? '⏳ آخر موعد ' + dl(r.deadline) + ' • ' : ''}<a href="${SITE}/j/${id}?c=bl">📄 التفاصيل والتقديم</a>`;
+    }).filter(Boolean);
+    const text = `🔎 <b>وجدنا ${ids.length} فرصة تناسبك</b> — صفحة ${page + 1} من ${pages}\n<i>آخر 7 أيام • الأنسب لاختصاصك ومحافظتك أولاً</i>\n\n${items.join('\n\n')}\n\n⚠️ لا تدفع أي مبلغ مقابل وظيفة.`;
+    const nav = [];
+    if (page > 0) nav.push({ text: '➡ السابق', callback_data: 'u:pg:' + (page - 1) });
+    nav.push({ text: `${page + 1} / ${pages}`, callback_data: 'u:nop' });
+    if (page < pages - 1) nav.push({ text: 'التالي ⬅', callback_data: 'u:pg:' + (page + 1) });
+    const kb = [nav];
+    if (ad) for (let i = 0; i < pid.length; i += 5) kb.push(pid.slice(i, i + 5).map((id, k) => ({ text: `✏️ ${page * per + i + k + 1}`, callback_data: 'ej:' + id })));
+    kb.push(back);
+    const body = { chat_id: chat, text: text.slice(0, 4090), parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: kb } };
+    if (mid) { const r = await this.tgApi('editMessageText', { ...body, message_id: mid }); if (r.ok || /not modified/.test(r.description || '')) return r; }
+    return this.tgApi('sendMessage', body);
+  }
+
+  /** 4.1: «❌ لا تناسب اختصاصي» — 3 مشتركين (أو مشرف) على نفس الاختصاص ← يُزال من الإعلان ويتعلّم المصنّف */
+  async subNotFit(q, s, jobId) {
+    const ans = t => this.tgApi('answerCallbackQuery', { callback_query_id: q.id, text: t });
+    const j = this.one(`SELECT id, title, specs, flags FROM jobs WHERE id=?`, jobId);
+    if (!j) return ans('الفرصة لم تعد موجودة');
+    const uid = String(q.from.id), js = String(j.specs || '').split(',').filter(x => x && x !== 'other');
+    const mine = s.specs === 'all' ? [] : js.filter(x => String(s.specs || '').split(',').includes(x));
+    const ad = this.tgAdmin(uid);
+    for (const sp of mine.length ? mine : ['?']) this.run(`INSERT OR IGNORE INTO spec_votes(job_id,uid,spec,at) VALUES(?,?,?,?)`, jobId, uid, sp, Date.now());
+    for (const sp of mine) this.evAdd('bot_nf', sp);
+    if (!mine.length) this.evAdd('bot_nf', '?');
+    let removed = [];
+    for (const sp of mine) {
+      const n = (this.one(`SELECT COUNT(DISTINCT uid) n FROM spec_votes WHERE job_id=? AND spec=?`, jobId, sp) || {}).n || 0;
+      if (n >= 3 || ad) removed.push(sp);
+    }
+    if (removed.length) {
+      const left = js.filter(x => !removed.includes(x));
+      const fl = String(j.flags || '').split(',').filter(x => x && x !== 'sf'); fl.push('sf');
+      this.run(`UPDATE jobs SET specs=?, flags=?, updated=? WHERE id=?`, left.length ? left.join(',') : 'other', fl.join(','), Date.now(), jobId);
+      for (const sp of removed) { try { this.specUnlearn(j.title, sp); } catch (_) { /* */ } }
+      this.evAdd('learn_auto', 'nf3', removed.length);
+    }
+    try { await this.tgApi('editMessageReplyMarkup', { chat_id: q.message.chat.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [[{ text: '📄 التفاصيل كاملة وطريقة التقديم', url: `${SITE}/j/${jobId}?c=bot` }]] } }); } catch (_) { /* */ }
+    return ans(removed.length && ad ? '✔ أُزيل الاختصاص من الإعلان، والبوت يتعلّم منه' : '🙏 شكراً! لن تظهر لك هذه الفرصة في «فرصي»، والبوت يتعلّم من ملاحظتك');
+  }
+
+  /** 4.1: «أوقف أسبوعاً» ← يعود الاشتراك تلقائياً مع رسالة قصيرة */
+  async subAutoResume() {
+    const rows = this.q(`SELECT tg_id FROM bot_subs WHERE active=0 AND blocked=0 AND pause_until>0 AND pause_until<? LIMIT 25`, Date.now());
+    for (const r of rows) {
+      this.run(`UPDATE bot_subs SET active=1, pause_until=0 WHERE tg_id=?`, r.tg_id);
+      this.evAdd('bot_resume', 'auto');
+      const res = await this.tgApi('sendMessage', { chat_id: r.tg_id, text: '▶ انتهى الإيقاف المؤقت، وعادت فرص اختصاصك تصلك هنا.\nلتغيير طريقة الوصول أو الإيقاف: «⚙️ تعديل اشتراكي».', reply_markup: { inline_keyboard: [[{ text: '📋 فرصي', callback_data: 'u:ls:0' }, { text: '⚙️ تعديل اشتراكي', callback_data: 'u:edit' }]] } });
+      if (res && res.error_code === 403) this.run(`UPDATE bot_subs SET blocked=1, active=0 WHERE tg_id=?`, r.tg_id);
+    }
+    return rows.length;
   }
 
   /** بعد نشر فرصة في القناة: تُضاف لطابور المشتركين المطابقين (الفوري) */
@@ -4691,22 +5038,16 @@ export class Db {
     for (const s of this.q(`SELECT * FROM bot_subs WHERE active=1 AND blocked=0 AND mode='instant'`)) if (this.subMatch(s, j)) this.run(`INSERT OR IGNORE INTO bot_q(tg_id,job_id,at) VALUES(?,?,?)`, s.tg_id, j.id, now);
   }
 
-  /** أول اشتراك: آخر 3 فرص مطابقة من 48 ساعة كترحيب حتى يرى القيمة فوراً */
-  async subWelcomeJobs(s, chat) {
-    const rows = this.q(`SELECT j.* FROM chan_posted p JOIN jobs j ON j.id=p.job_id WHERE p.skip=0 AND p.at>? AND j.hidden=0 ORDER BY p.at DESC LIMIT 200`, Date.now() - 2 * DAY).filter(j => this.subMatch(s, j)).slice(0, 3);
-    if (!rows.length) return this.tgApi('sendMessage', { chat_id: chat, text: '🔎 لا توجد فرص مطابقة خلال آخر يومين — ستصلك هنا فور نشرها.' });
-    await this.tgApi('sendMessage', { chat_id: chat, text: `🔎 آخر ${rows.length} فرص تناسبك:` });
-    for (const j of rows) await this.subSendJob(s, j);
-  }
-
-  subKb(j) {
-    return { inline_keyboard: [[{ text: '📄 التفاصيل كاملة وطريقة التقديم', url: `${SITE}/j/${j.id}?c=bot` }]] };
+  subKb(j, s) {
+    const rows = [[{ text: '📄 التفاصيل كاملة وطريقة التقديم', url: `${SITE}/j/${j.id}?c=bot` }]];
+    if (s && j.kind !== 'tender' && s.specs && s.specs !== 'all') rows.push([{ text: '❌ لا تناسب اختصاصي', callback_data: 'u:nf:' + j.id }]);
+    return { inline_keyboard: rows };
   }
 
   async subSendJob(s, j) {
     j.keepContact = this.keepC(j);
     const text = j.kind === 'tender' ? this.chanTenderOne(j) : this.chanJobText(j);
-    const r = await this.tgApi('sendMessage', { chat_id: s.tg_id, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: this.subKb(j) });
+    const r = await this.tgApi('sendMessage', { chat_id: s.tg_id, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: this.subKb(j, s) });
     return this.subAfterSend(s, r);
   }
 
@@ -4736,7 +5077,7 @@ export class Db {
         if (js.length) {
           const { esc } = this.chanFmt();
           const t = [`🌙 <b>فرص اليوم المناسبة لك (${js.length})</b>`, '', ...js.map((j, i) => `${i + 1}. <a href="${SITE}/j/${j.id}?c=bot">${esc(this.cleanText(this.unNorm(j.text, j.title)).slice(0, 80))}</a>${j.org ? ' — ' + esc(this.cleanText(this.unNorm(j.text, j.org)).slice(0, 40)) : ''}`), '', '⚠️ لا تدفع أي مبلغ مقابل وظيفة.'].join('\n');
-          res = this.subAfterSend(s, await this.tgApi('sendMessage', { chat_id: s.tg_id, text: t.slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true }));
+          res = this.subAfterSend(s, await this.tgApi('sendMessage', { chat_id: s.tg_id, text: t.slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: '📋 كل فرصي (آخر 7 أيام)', callback_data: 'u:ls:0' }]] } }));
         } else res = 'ok';
       } else {
         const j = this.one(`SELECT * FROM jobs WHERE id=? AND hidden=0`, x.job_id);

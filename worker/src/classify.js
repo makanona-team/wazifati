@@ -27,26 +27,104 @@ function rx(list) {
 }
 
 // ===== الاختصاصات =====
+// 4.1: قاموس من ثلاث طبقات لكل اختصاص:
+//   • كلمة عادية = «مؤكدة» (مسمى وظيفي أو مصطلح خاص بالاختصاص)
+//   • «~كلمة» = «مساندة» (عامة، تظهر في إعلانات أخرى): في المسمى تُحسب إلا إذا ظهرت كلمة نفي، وفي نص الإعلان وزنها نصف
+//   • القائمة الرابعة = كلمات نفي: تُسقط الكلمة المساندة (مثال: «صحي» في «مهندس صرف صحي» ليست صحة)
 export const SPECS = [
-  ['admin', 'إدارة وموارد بشرية', ['موارد بشريه', 'شؤون الموظفين', 'اداري', 'اداريه', 'مدير مكتب', 'سكرتير', 'استقبال', 'human resource', 'hr', 'admin', 'administrat', 'office manager', 'receptionist', 'secretary', 'recruit', 'تعيينات', 'ارشيف', 'مدخل بيانات', 'data entry']],
-  ['finance', 'مالية ومحاسبة', ['محاسب', 'المالي', 'ماليه', 'مسؤول مالي', 'مدير مالي', 'موظف مالي', 'تدقيق', 'مدقق', 'خزينه', 'صندوق', 'finance', 'financial', 'accountant', 'accounting', 'audit', 'cashier', 'treasury', 'budget', 'payroll', 'رواتب']],
-  ['logistics', 'مشتريات ولوجستيك ومستودعات', ['مشتريات', 'شحن', 'شحن بحري', 'freight', 'shipping', 'تخليص جمركي', 'مخلص جمركي', 'customs clearance', 'لوجست', 'مستودع', 'امين مستودع', 'سلسله التوريد', 'توريد', 'نقل وشحن', 'procurement', 'logistic', 'supply chain', 'warehouse', 'storekeeper', 'store keeper', 'fleet', 'purchas', 'inventory']],
-  ['meal', 'متابعة وتقييم MEAL', ['متابعه وتقييم', 'المتابعه والتقييم', 'رصد وتقييم', 'مساءله', 'جوده البرامج', 'meal', 'm&e', 'm & e', 'monitoring', 'evaluation', 'accountability', 'cfm', 'information management', 'ادارة المعلومات', 'جمع بيانات', 'enumerator', 'تحليل بيانات', 'data analyst', 'data collector', 'tpm', 'third party monitoring']],
-  ['protection', 'حماية وإدارة حالة', ['حمايه', 'حمايه الطفل', 'العنف القايم', 'اداره الحاله', 'دعم نفسي', 'نفسي اجتماعي', 'اخصايي اجتماعي', 'protection', 'child protection', 'gbv', 'case manag', 'psychosocial', 'pss', 'mhpss', 'social worker', 'safeguarding', 'legal aid', 'gender']],
-  ['health', 'صحة وتغذية', ['طبيب', 'طبيبه', 'صيادل', 'ممرض', 'ممرضه', 'تمريض', 'قابله', 'صيدل', 'مخبر', 'اشعه', 'تخدير', 'صحه', 'صحي', 'تغذيه', 'مشفي', 'مستشفي', 'مستوصف', 'عياده', 'اسعاف', 'جراح', 'doctor', 'physician', 'nurse', 'midwi', 'pharmac', 'laborator', 'radiolog', 'health', 'medical', 'nutrition', 'clinic', 'hospital', 'anesthe', 'surgeon', 'paramedic', 'dentist', 'طب اسنان', 'epidemiolog', 'vaccin', 'لقاح']],
-  ['wash', 'مياه وإصحاح WASH', ['مياه', 'اصحاح', 'صرف صحي', 'نظافه', 'wash', 'water', 'sanitation', 'hygiene']],
-  ['livelihoods', 'سبل عيش وأمن غذائي وزراعة', ['سبل العيش', 'سبل عيش', 'امن غذايي', 'زراع', 'بيطر', 'ثروه حيوانيه', 'مهندس زراعي', 'livelihood', 'food security', 'fsl', 'agricultur', 'agronom', 'veterinar', 'livestock', 'cash transfer', 'cash assistance', 'cva', 'economic recovery', 'early recovery', 'small business', 'تمكين اقتصادي']],
-  ['education', 'تعليم', ['تعليم', 'معلم', 'مدرس', 'مدرسه', 'تربوي', 'روضه', 'مرشد نفسي', 'teacher', 'education', 'tutor', 'school', 'learning', 'instructor', 'facilitator', 'ميسر', 'محو اميه']],
-  ['engineering', 'هندسة ومأوى وإعادة تأهيل', ['مهندس', 'هندس', 'مشرف موقع', 'مراقب فني', 'اعاده تاهيل', 'ترميم', 'انشاء', 'مساح', 'كهربا', 'ميكانيك', 'مهندس مدني', 'هندسه مدنيه', 'معماري', 'engineer', 'engineering', 'shelter', 'rehabilitation', 'construction', 'site supervisor', 'surveyor', 'civil engineer', 'mechanical', 'electrical', 'architect', 'infrastructure', 'quantity', 'autocad', 'nfi', 'لحام', 'welding', 'مضخات', 'pumps', 'hvac', 'تكييف', 'خرسانه', 'concrete', 'structural', 'انشايي', 'asme']],
-  ['oil', 'نفط وطاقة', ['نفط', 'بترول', 'الغاز', 'غاز طبيعي', 'الطاقه', 'طاقه شمسيه', 'حقول', 'مصفاه', 'oil', 'petroleum', 'gas', 'energy', 'solar', 'refiner', 'drilling', 'حفر ابار', 'power plant', 'محطه توليد', 'hse', 'سلامه مهنيه', 'api 650', 'api 653', 'api 1104', 'api std', 'خزانات نفط', 'خطوط انابيب', 'انابيب نفط', 'pipeline', 'مفتش لحام', 'welding inspector', 'ابار نفط', 'wellhead', 'حقل نفطي', 'حقول نفطيه']],
-  ['it', 'تقنية معلومات واتصالات وبرمجة', ['تقنيه معلومات', 'برمج', 'مطور', 'شبكات', 'دعم فني', 'اتصالات', 'حاسوب', 'كمبيوتر', 'it officer', 'it assistant', 'ict', 'developer', 'software', 'programmer', 'network', 'system admin', 'web', 'frontend', 'front-end', 'backend', 'back-end', 'full stack', 'flutter', 'android', 'ios', 'devops', 'database', 'cyber', 'ui/ux', 'graphic design', 'مصمم جرافيك', 'تصميم']],
-  ['management', 'إدارة برامج وتنسيق', ['منسق', 'مدير مشروع', 'مدير برنامج', 'مدير برامج', 'مدير منطقه', 'مدير مكتب', 'اداره مشاريع', 'شراكات', 'منح', 'coordinator', 'project manager', 'programme manager', 'program manager', 'area manager', 'country director', 'head of', 'team leader', 'team lead', 'partnership', 'grants', 'business development', 'proposal', 'director', 'project officer', 'program officer', 'programme officer']],
-  ['media', 'إعلام وتواصل وترجمة', ['اعلام', 'صحفي', 'مسؤول تواصل', 'التواصل الخارجي', 'علاقات عامه', 'تصوير', 'مونتاج', 'صانع محتوي', 'كاتب محتوي', 'ترجم', 'مترجم', 'مناصره', 'communications officer', 'communication officer', 'communications manager', 'media', 'journalist', 'photograph', 'video', 'content creator', 'content writer', 'translat', 'interpret', 'advocacy', 'public relation', 'social media', 'marketing']],
-  ['legal', 'قانون', ['محامي', 'قانوني', 'قانونيه', 'حقوق', 'lawyer', 'legal', 'law$', 'compliance', 'امتثال']],
-  ['drivers', 'سائقون وحراسة وخدمات', ['سايق', 'حارس', 'حراسه', 'عامل نظافه', 'عمال', 'طباخ', 'فني صيانه', 'كهربايي', 'سباك', 'driver', 'guard', 'cleaner', 'security officer', 'safety and security', 'cook', 'maintenance', 'technician', 'mechanic', 'electrician', 'plumber', 'امن وسلامه']],
-  ['sales', 'مبيعات وتسويق وخدمة عملاء', ['مبيعات', 'تسويق', 'مندوب', 'خدمه عملاء', 'كاشير', 'بايع', 'sales', 'customer service', 'call center', 'مركز اتصال', 'telesales', 'retail']],
-  ['training', 'تدريب ومنح وتطوع', ['تدريب', 'منحه', 'منح دراسيه', 'تطوع', 'متطوع', 'دوره', 'دورات', 'internship', 'intern$', 'scholarship', 'fellowship', 'volunteer', 'training', 'course', 'bootcamp', 'زماله']],
-].map(([id, name, kw]) => ({ id, name, re: rx(kw) }));
+  ['admin', 'إدارة وموارد بشرية', [
+    'موارد بشريه', 'الموارد البشريه', 'شوون الموظفين', 'شوون العاملين', 'مسوول اداري', 'موظف اداري', 'مساعد اداري', 'مساعده اداريه', 'مسوول اداريه', 'اداري مكتب', 'مدير مكتب', 'سكرتير', 'سكرتاريه',
+    'موظف استقبال', 'موظفه استقبال', 'مسوول توظيف', 'تعيينات', 'ارشيف', 'ارشفه', 'مدخل بيانات', 'ادخال بيانات', 'مسوول شوون',
+    'human resource', 'hr', 'hr officer', 'hr assistant', 'hr manager', 'hr specialist', 'admin officer', 'admin assistant', 'administrative', 'administrat', 'office manager', 'office assistant',
+    'receptionist', 'secretary', 'recruit', 'talent acquisition', 'data entry', 'archiv', 'personnel', 'payroll officer',
+    '~اداري', '~اداريه', '~admin', '~توظيف', '~استقبال'], []],
+  ['finance', 'مالية ومحاسبة', [
+    'محاسب', 'محاسبه', 'المحاسبه', 'مسوول مالي', 'مدير مالي', 'موظف مالي', 'مساعد مالي', 'مسوول الحسابات', 'قسم الحسابات', 'مدقق', 'خزينه', 'امين صندوق', 'ضرايب', 'مسك دفاتر',
+    'finance', 'financial', 'accountant', 'accounting', 'audit', 'cashier', 'treasury', 'bookkeep', 'finance officer', 'grant accountant', 'payroll', 'tax$',
+    '~المالي', '~ماليه', '~رواتب', '~budget', '~صندوق', '~حسابات', '~تدقيق'], ['صندوق الامم', 'صندوق السكان', 'unfpa']],
+  ['logistics', 'مشتريات ولوجستيك ومستودعات', [
+    'مشتريات', 'مسوول مشتريات', 'مسوول لوجستي', 'لوجست', 'مستودع', 'امين مستودع', 'امين مخزن', 'مخازن', 'سلسله التوريد', 'سلاسل الامداد', 'تخليص جمركي', 'مخلص جمركي', 'نقل وشحن', 'شحن بحري', 'اسطول',
+    'procurement', 'logistic', 'supply chain', 'supply officer', 'warehouse', 'storekeeper', 'store keeper', 'fleet', 'purchas', 'inventory', 'freight', 'shipping', 'customs clearance',
+    '~توريد', '~شحن', '~مخزن', '~stock'], []],
+  ['meal', 'متابعة وتقييم MEAL', [
+    'متابعه وتقييم', 'المتابعه والتقييم', 'رصد وتقييم', 'الرصد والتقييم', 'رصد ومتابعه', 'مساءله', 'المساءله', 'جوده البرامج', 'مسوول متابعه', 'موظف متابعه', 'مساعد متابعه', 'جمع بيانات', 'جامع بيانات', 'جامعي بيانات',
+    'تحليل بيانات', 'محلل بيانات', 'ادارة المعلومات', 'اداره المعلومات', 'مراقب ميداني', 'باحث ميداني', 'مسح ميداني', 'تقييم احتياجات', 'الشكاوي والملاحظات',
+    'meal', 'm&e', 'm & e', 'monitoring and evaluation', 'monitoring & evaluation', 'monitoring officer', 'meal officer', 'meal assistant', 'evaluation officer', 'accountability', 'cfm', 'aap',
+    'information management', 'im officer', 'enumerator', 'data analyst', 'data collector', 'data officer', 'tpm', 'third party monitoring', 'research officer', 'researcher', 'needs assessment', 'kobo', 'power bi',
+    '~monitoring', '~evaluation', '~تقييم', '~متابعه', '~survey', '~مسح', '~بيانات'], ['متابعه المرضي', 'متابعه الحالات', 'مدخل بيانات', 'ادخال بيانات', 'data entry', 'قواعد بيانات', 'database']],
+  ['protection', 'حماية وإدارة حالة', [
+    'حمايه الطفل', 'حمايه الطفوله', 'مسوول حمايه', 'موظف حمايه', 'مساعد حمايه', 'العنف القايم', 'العنف المبني', 'اداره الحاله', 'اداره حاله', 'مدير حاله', 'مدير الحاله', 'دعم نفسي', 'نفسي اجتماعي',
+    'اخصايي اجتماعي', 'اخصايي نفسي', 'باحث اجتماعي', 'مساحه امنه', 'تمكين المراه', 'ذوي الاعاقه', 'مرافقه قانونيه', 'رصد الحمايه',
+    'child protection', 'protection officer', 'protection assistant', 'gbv', 'case manag', 'case worker', 'caseworker', 'psychosocial', 'pss', 'mhpss', 'social worker', 'safeguarding', 'legal aid',
+    'safe space', 'women empowerment', 'disability inclusion', 'psea',
+    '~حمايه', '~protection', '~gender', '~نوع اجتماعي', '~اطفال'], ['معلم', 'teacher', 'روضه', 'رياض اطفال', 'طب اطفال', 'طبيب اطفال']],
+  ['health', 'صحة وتغذية', [
+    'طبيب', 'طبيبه', 'صيادل', 'صيدل', 'ممرض', 'ممرضه', 'تمريض', 'مخبر', 'فني مخبر', 'اشعه', 'تخدير', 'تغذيه', 'اخصايي تغذيه', 'قابله قانونيه', 'مشفي', 'مستشفي', 'مستوصف', 'عياده', 'اسعاف', 'جراح', 'طب اسنان', 'اسنان',
+    'لقاح', 'مثقف صحي', 'توعيه صحيه', 'عامل صحي', 'صحه مجتمعيه', 'علاج فيزيايي', 'صحه انجابيه', 'رعايه صحيه',
+    'doctor', 'physician', 'nurse', 'midwi', 'pharmac', 'laborator', 'radiolog', 'nutrition', 'clinic', 'hospital', 'anesthe', 'surgeon', 'paramedic', 'dentist', 'dental', 'epidemiolog', 'vaccin',
+    'cmam', 'iycf', 'chw', 'community health', 'physiotherap', 'medical officer',
+    '~صحه', '~صحي', '~health', '~medical'], ['صرف صحي', 'اصحاح', 'sanitation', 'صحي وبيئي', 'تامين صحي', 'health insurance']],
+  ['wash', 'مياه وإصحاح WASH', [
+    'اصحاح', 'صرف صحي', 'مياه الشرب', 'شبكات المياه', 'شبكه المياه', 'محطه مياه', 'محطات المياه', 'محطه ضخ', 'معالجه المياه', 'تحليه', 'مهندس مياه', 'فني مياه', 'ابار مياه', 'تعزيز النظافه', 'ترويج النظافه', 'توعيه بالنظافه',
+    'wash', 'sanitation', 'hygiene promot', 'water supply', 'water and sanitation', 'water engineer', 'water treatment', 'wash officer', 'wash engineer',
+    '~مياه', '~water', '~نظافه', '~hygiene'], ['عامل نظافه', 'عمال نظافه', 'عامله نظافه', 'cleaner', 'cleaning', 'مياه معدنيه']],
+  ['livelihoods', 'سبل عيش وأمن غذائي وزراعة', [
+    'سبل العيش', 'سبل عيش', 'امن غذايي', 'الامن الغذايي', 'زراع', 'بيطر', 'ثروه حيوانيه', 'مهندس زراعي', 'ارشاد زراعي', 'دواجن', 'تمكين اقتصادي', 'نقد مقابل العمل', 'منح صغيره', 'مشاريع صغيره', 'سلاسل القيمه',
+    'تدريب مهني', 'حرف يدويه', 'حلاق', 'حلاقه', 'خياط', 'خياطه', 'صيانه موبايل', 'صيانه الموبايل', 'صيانه جوالات', 'صيانه الجوال', 'صيانه الهواتف', 'تجميل', 'كوافير', 'نجار', 'حداده', 'تطريز',
+    'livelihood', 'food security', 'fsl', 'agricultur', 'agronom', 'veterinar', 'livestock', 'poultry', 'cash transfer', 'cash assistance', 'cash for work', 'cva', 'economic recovery', 'early recovery',
+    'small business', 'small grants', 'value chain', 'vocational', 'tvet', 'tailor', 'sewing', 'barber', 'hairdress', 'beauty', 'carpent', 'blacksmith',
+    '~مهني', '~مهنيه', '~غذايي'], ['سلامه مهنيه', 'خبره مهنيه', 'مهنيه عاليه']],
+  ['education', 'تعليم', [
+    'معلم', 'معلمه', 'مدرس', 'مدرسه لغه', 'تربوي', 'روضه', 'رياض اطفال', 'مرشد نفسي', 'مرشد تربوي', 'ميسر', 'محو اميه', 'مدرب', 'مدربه', 'محاضر', 'مشرف تربوي', 'تعليم غير رسمي',
+    'teacher', 'education', 'tutor', 'instructor', 'facilitator', 'trainer', 'lecturer', 'education officer', 'teaching',
+    '~تعليم', '~مدرسه', '~school', '~learning'], ['حارس', 'عامل', 'سايق', 'تعليم جامعي', 'e-learning']],
+  ['engineering', 'هندسة ومأوى وإعادة تأهيل', [
+    'مهندس', 'هندس', 'مشرف موقع', 'مراقب فني', 'اعاده تاهيل', 'كهربا', 'ميكانيك', 'مهندس مدني', 'هندسه مدنيه', 'معماري', 'لحام', 'مضخات', 'تكييف', 'خرسانه', 'انشايي', 'رسم هندسي', 'مكتب فني', 'جداول الكميات', 'مساح اراضي', 'مساح طبوغرافي',
+    'engineer', 'engineering', 'shelter', 'rehabilitation', 'site supervisor', 'surveyor', 'civil engineer', 'mechanical', 'electrical', 'architect', 'quantity', 'autocad', 'welding', 'pumps', 'hvac',
+    'concrete', 'structural', 'asme', 'boq',
+    '~انشاء', '~ترميم', '~construction', '~infrastructure', '~nfi', '~بنيه تحتيه', '~مواد بناء', '~كميات'], ['مساحه امنه']],
+  ['oil', 'نفط وطاقة', [
+    'نفط', 'بترول', 'الغاز', 'غاز طبيعي', 'طاقه شمسيه', 'طاقه متجدده', 'مصفاه', 'حفر ابار', 'محطه توليد', 'سلامه مهنيه', 'خزانات نفط', 'خطوط انابيب', 'انابيب نفط', 'مفتش لحام', 'ابار نفط', 'حقل نفطي', 'حقول نفطيه',
+    'oil', 'petroleum', 'gas', 'solar', 'refiner', 'drilling', 'power plant', 'hse', 'api 650', 'api 653', 'api 1104', 'api std', 'pipeline', 'welding inspector', 'wellhead', 'renewable',
+    '~الطاقه', '~energy', '~حقول'], []],
+  ['it', 'تقنية معلومات واتصالات وبرمجة', [
+    'تقنيه معلومات', 'تكنولوجيا المعلومات', 'برمج', 'مطور', 'دعم فني', 'مهندس شبكات', 'فني شبكات', 'مصمم جرافيك', 'مصمم مواقع', 'امن معلومات', 'قواعد بيانات',
+    'it officer', 'it assistant', 'it support', 'it specialist', 'ict', 'developer', 'software', 'programmer', 'system admin', 'sysadmin', 'frontend', 'front-end', 'backend', 'back-end', 'full stack', 'fullstack',
+    'flutter', 'android', 'ios', 'devops', 'database', 'cyber', 'ui/ux', 'ux', 'graphic design', 'web developer', 'python', 'javascript', 'php', 'laravel', 'qa engineer',
+    '~شبكات', '~network', '~web', '~تصميم', '~اتصالات', '~حاسوب', '~كمبيوتر'], ['تصميم داخلي', 'تصميم انشايي', 'تصميم معماري', 'شبكات المياه', 'شبكه المياه', 'شبكات الصرف', 'شبكات الكهرباء', 'شبكات الحمايه', 'استخدام الحاسوب', 'استخدام الكمبيوتر', 'computer skills']],
+  ['management', 'إدارة برامج وتنسيق', [
+    'مدير مشروع', 'مدير برنامج', 'مدير برامج', 'مدير منطقه', 'مدير قطاع', 'اداره مشاريع', 'اداره المشاريع', 'مسوول مشروع', 'مسوول برنامج', 'شراكات', 'كتابه مقترحات', 'تطوير اعمال', 'قايد فريق', 'رييس قسم',
+    'project manager', 'programme manager', 'program manager', 'area manager', 'country director', 'team leader', 'team lead', 'partnership', 'grants', 'business development', 'project officer',
+    'program officer', 'programme officer', 'project coordinator', 'program coordinator', 'field coordinator', 'deputy director', 'head of',
+    '~منسق', '~منسقه', '~coordinator', '~director', '~proposal'], ['منسق تعليم', 'منسق حمايه']],
+  ['media', 'إعلام وتواصل وترجمة', [
+    'صحفي', 'مسوول تواصل', 'التواصل الخارجي', 'علاقات عامه', 'مونتاج', 'صانع محتوي', 'كاتب محتوي', 'ترجم', 'مترجم', 'مناصره', 'مصور', 'مذيع', 'مراسل صحفي', 'سوشال ميديا', 'تواصل اجتماعي',
+    'communications officer', 'communication officer', 'communications manager', 'journalist', 'photograph', 'content creator', 'content writer', 'copywrit', 'translat', 'interpret', 'advocacy',
+    'public relation', 'social media', 'videograph', 'video editor', 'media officer',
+    '~اعلام', '~تصوير', '~media', '~video', '~marketing'], ['اعلام المستفيدين']],
+  ['legal', 'قانون', [
+    'محامي', 'محاميه', 'قانوني', 'قانونيه', 'مستشار قانوني', 'امتثال', 'عقود', 'شوون قانونيه',
+    'lawyer', 'legal', 'law$', 'compliance', 'paralegal', 'attorney', 'contracts officer',
+    '~حقوق'], ['حقوق الانسان', 'حقوق الطفل', 'حقوق المراه']],
+  ['drivers', 'سائقون وحراسة وخدمات', [
+    'سايق', 'سايقه', 'حارس', 'حراسه', 'عامل نظافه', 'عمال نظافه', 'عامله نظافه', 'عامل خدمه', 'طباخ', 'فني صيانه', 'كهربايي', 'سباك', 'نادل', 'امن وسلامه', 'ميكانيكي سيارات', 'فني تكييف',
+    'driver', 'guard', 'cleaner', 'security officer', 'safety and security', 'cook', 'technician', 'mechanic', 'electrician', 'plumber', 'waiter', 'messenger', 'office boy', 'janitor',
+    '~maintenance', '~صيانه', '~مراسل'], ['مدرب', 'صيانه موبايل', 'صيانه الموبايل', 'صيانه جوالات', 'صيانه الجوال', 'صحفي']],
+  ['sales', 'مبيعات وتسويق وخدمة عملاء', [
+    'مبيعات', 'تسويق', 'مندوب', 'مندوبه', 'خدمه عملاء', 'خدمه الزباين', 'كاشير', 'بايع', 'بايعه', 'مركز اتصال', 'كول سنتر', 'تسويق الكتروني', 'مسوق',
+    'sales', 'customer service', 'call center', 'call centre', 'telesales', 'telemarketing', 'retail', 'marketing officer', 'digital marketing', 'e-commerce', 'account manager',
+    '~marketing', '~متجر'], []],
+  ['training', 'تدريب ومنح وتطوع', [
+    'منحه', 'منح دراسيه', 'تطوع', 'متطوع', 'زماله', 'تدريب مجاني', 'دوره مجانيه', 'دورات مجانيه', 'برنامج تدريبي', 'تدريب عملي', 'فرصه تدريب', 'معسكر',
+    'internship', 'intern$', 'scholarship', 'fellowship', 'volunteer', 'bootcamp', 'free course', 'training program', 'trainee',
+    '~تدريب', '~دوره', '~دورات', '~training', '~course'], ['تدريب مهني']],
+].map(([id, name, kw, neg]) => {
+  const strong = kw.filter(w => !w.startsWith('~')), weak = kw.filter(w => w.startsWith('~')).map(w => w.slice(1));
+  return {
+    id, name, re: rx([...strong, ...weak]), sre: rx(strong), wre: weak.length ? rx(weak) : null, neg: neg.length ? rx(neg) : null,
+    sw: strong.map(w => rx([w])), ww: weak.map(w => rx([w])),
+  };
+});
 
 // ===== المحافظات =====
 export const GOVS = [
@@ -186,6 +264,7 @@ const GENERIC_LINE = rx(['اعلان وظيفه', 'اعلان عن', 'اعلان
 const TITLE_LABEL = /(?:^|\n)\s*[^\n\w؀-ۿ]{0,4}\s*(?:المسمي الوظيفي|المسمي|الشاغر الوظيفي|الوظيفه الشاغره|المركز الوظيفي|عنوان الوظيفه|اسم الوظيفه|الوظيفه|الشاغر|المنصب|position title|position|job title|title|vacancy title|vacancy|role|post)\s*[:：\-–—]\s*([^\n]{3,140})/i;
 const ORG_LABEL = /(?:^|\n)\s*[^\n\w؀-ۿ]{0,4}\s*(?:اسم المنظمه|المنظمه|الجهه|الجهه المعلنه|اسم الشركه|الشركه|المؤسسه|صاحب العمل|organization|organisation|company|employer|agency|hiring organization)\s*[:：\-–—]\s*([^\n]{2,80})/i;
 const ORG_INLINE = /(?:ال)?(منظمه|جمعيه|مؤسسه|شركه|هيئه|مديريه|وزاره)\s+([^\n،,.:؛()\-–]{2,40})/;
+const ANN_LABEL = /^(?:اعلان\s*(?:عن\s*)?(?:وظيفه|شاغر|توظيف|فرصه عمل)|وظيفه\s*شاغره|شاغر\s*وظيفي|فرصه\s*عمل|مطلوب\s*(?:للعمل)?|job\s*(?:vacancy|announcement|opening)|vacancy(?:\s*announcement)?|we\s*are\s*hiring)\s*[:：\-–—]\s*(.{3,})$/i;
 const ANNOUNCE = /(?:تعلن|يعلن|ترغب|تبحث|يبحث)[^\n]{0,60}?(?:عن حاجتها|عن حاجته|عن توفر|عن وجود|عن فتح باب التقديم|عن|بحاجه)\s*(?:الي|ل|لـ|لشغل)?\s*(?:شاغر|وظيفه|منصب)?\s*([^\n]{3,90}?)(?=\s+(?:في|ب|لدي|ضمن|لمشروع|للعمل)\s|[.،,\n]|$)/;
 
 function cleanLine(s) {
@@ -214,6 +293,11 @@ export function findTitle(text) {
   let m = n.match(TITLE_LABEL);
   if (m) { const t = pickRaw(raw, n, m.index + m[0].indexOf(m[1]), m[1].length); if (!/^[#\d\s\-]+$/.test(t)) return t; }
   const lines = raw.split('\n');
+  // 4.1: «#اعلان_وظيفة: مدرب صيانة الموبايل» / «إعلان وظيفة: …» ← ما بعد النقطتين هو المسمى
+  for (const ln of lines.slice(0, 5)) {
+    const c = cleanLine(ln), am = norm(c).match(ANN_LABEL);
+    if (am) { const cn = norm(c), t = cleanLine(cn.length === c.length ? c.slice(cn.length - am[1].length) : am[1]); if (t.length >= 3 && !badTitle(t) && !GENERIC_LINE.test(norm(t))) return shortTitle(t); }
+  }
   for (let i = 0; i < Math.min(lines.length, 10); i++) {
     if (TITLE_LABEL_ALONE.test(norm(cleanLine(lines[i]))) || labelAlone(lines[i])) {
       for (const nx of lines.slice(i + 1, i + 4)) { const c = cleanLine(nx); if (c.length >= 3 && !/^[#\d\s\-]+$/.test(c)) return shortTitle(c); }
@@ -266,6 +350,38 @@ export function findOrg(text, srcName) {
 }
 
 // ===== التصنيف الكامل =====
+// ===== 4.1: الاختصاص بالأوزان =====
+/** اختصاصات المسمى: كلمة مؤكدة، أو مساندة بلا كلمة نفي */
+export function titleSpecs(titleN) {
+  return SPECS.filter(s => s.sre.test(titleN) || (s.wre && s.wre.test(titleN) && !(s.neg && s.neg.test(titleN)))).map(s => s.id);
+}
+/** اختصاصات نص الإعلان: كل كلمة مؤكدة = 2، مساندة = 1 (تُلغى بكلمة نفي)، يلزم 2 على الأقل؛ أعلى اختصاصين */
+export function bodySpecs(bodyN) {
+  const sc = [];
+  for (const s of SPECS) {
+    let v = 0;
+    for (const r of s.sw) if (r.test(bodyN)) v += 2;
+    if (!(s.neg && s.neg.test(bodyN))) for (const r of s.ww) if (r.test(bodyN)) v += 1;
+    if (v >= 2) sc.push([s.id, v]);
+  }
+  return sc.sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0]);
+}
+// فقرة التعريف بالجهة لا تصف الوظيفة: «من نحن» حتى أول قسم يخص الوظيفة، وأسطر «منظمة غير ربحية تعمل في…»
+const ABOUT_START = /^(من نحن|نبذه عن|نبذه عنا|نبذه تعريفيه|عن المنظمه|عن الموسسه|عن الشركه|عن الجمعيه|عن الجهه|تعريف بالمنظمه|تعريف بالجهه|about us|who we are|about the organi[sz]ation|about the company|organi[sz]ation background|background)(\s|$)/;
+const SECTION_START = /^(المهام|مهام|المسووليات|الوصف الوظيفي|وصف الوظيفه|ملخص الوظيفه|الهدف من الوظيفه|الغرض من الوظيفه|المتطلبات|المؤهلات|الشروط|الخبرات|المهارات|طريقه التقديم|للتقديم|التقديم|المسمي|المنصب|الوظيفه|اسم الوظيفه|الشاغر|مكان العمل|موقع العمل|مده العقد|job description|job summary|job purpose|purpose|responsibilities|duties|tasks|requirements|qualifications|skills|how to apply|position|job title|location)(\s|$)/;
+const ORG_DESC = /(غير ربحيه|غير حكوميه|منظمه انسانيه|منظمه محليه|منظمه دوليه|منظمه سوريه|تاسست|تاسس|تعمل في مجال|تعمل علي|تعمل في|تهدف الي|تسعي الي|رسالتنا|رويتنا|مهمتنا|قيمنا|non-profit|nonprofit|non-governmental|founded in|established in|our mission|our vision|is a non|is a humanitarian|is a local|is a national|is an international)/;
+export function roleText(raw) {
+  const out = []; let skip = false;
+  for (const ln of String(raw || '').split('\n')) {
+    const n = norm(ln).replace(/[_#*•▪◾·:：\-–—|"'«»()[\]]+/g, ' ').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}️]/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (ABOUT_START.test(n)) { skip = true; continue; }
+    if (skip && SECTION_START.test(n)) skip = false;
+    if (skip || ORG_DESC.test(n)) continue;
+    out.push(ln);
+  }
+  return out.join('\n');
+}
+
 export function classify(text, opts = {}) {
   const now = opts.now || new Date();
   const raw = String(text || '').slice(0, 6000).replace(/\s*\/\s*(ة|ه|ت|ين|ات)(?=[\s\-–,،.]|$)/g, '');
@@ -278,26 +394,33 @@ export function classify(text, opts = {}) {
   if (untitled) title = '';
   const titleN = ' ' + norm(title) + ' ';
 
-  // الاختصاص: من المسمى أولاً، ثم من أول النص
-  let specs = SPECS.filter(s => s.re.test(titleN)).map(s => s.id);
+  // الاختصاص: من المسمى أولاً، ثم من نص الإعلان بلا فقرة «من نحن» (4.1)
+  let specs = titleSpecs(titleN);
   // 3.9: كلمات تعلّمها المصنِّف من تصحيحات الأدمن (كلمة في المسمى ← اختصاص)
   for (const [w, sp] of opts.learned || []) if (titleN.includes(' ' + w + ' ') && !specs.includes(sp)) specs.push(sp);
+  // 4.1: ما تعلّمه من «❌ لا تناسب اختصاصي» (كلمة في المسمى ← ليس هذا الاختصاص)
+  const unl = (opts.unlearned || []).filter(([w]) => titleN.includes(' ' + w + ' ')).map(([, sp]) => sp);
+  specs = specs.filter(x => !unl.includes(x));
   // 4.0.24: اختصاص مأخوذ من نص الإعلان لا من المسمى = «ضعيف» (لا يكفي وحده للإشعار)
   const weak = !specs.length;
-  if (!specs.length) specs = SPECS.filter(s => s.re.test(head)).map(s => s.id).slice(0, 3);
-  else if (!specs.includes('oil') && SPECS.find(s => s.id === 'oil').re.test(head)) specs.push('oil');
+  const body = ' ' + norm(roleText(raw).slice(0, 900)).replace(/\s+/g, ' ') + ' ';
+  if (!specs.length) specs = bodySpecs(body).filter(x => !unl.includes(x));
+  else if (!specs.includes('oil') && SPECS.find(s => s.id === 'oil').sre.test(body)) specs.push('oil');
   if (TENDER.test(head)) specs = ['tender'];
   if (untitled && specs[0] !== 'tender') specs = ['other'];
   if (!specs.length) specs = ['other'];
 
-  // المحافظات
-  let govs = GOVS.filter(g => g.id !== 'damascus' && g.re.test(n)).map(g => g.id);
-  if (DAMASCUS_ONLY.test(n)) govs.unshift('damascus');
-  if (NES.test(n)) for (const g of ['deirezzor', 'raqqa', 'hasakah']) if (!govs.includes(g)) govs.push(g);
-  if (NWS.test(n)) for (const g of ['idlib', 'aleppo']) if (!govs.includes(g)) govs.push(g);
-  if (ALL_SYRIA.test(n)) govs.push('all');
-  if (REMOTE.test(n)) govs.push('remote');
-  if (!govs.length && ABROAD.test(n)) govs.push('abroad');
+  // المحافظات (4.1: من نص الوظيفة بلا فقرة «من نحن»، فإن لم تُذكر فيه فمن النص كله)
+  const roleN = ' ' + norm(roleText(raw)).replace(/\s+/g, ' ') + ' ';
+  const gHas = s0 => GOVS.some(g => g.re.test(s0)) || DAMASCUS_ONLY.test(s0) || NES.test(s0) || NWS.test(s0) || ALL_SYRIA.test(s0);
+  const gN = gHas(roleN) ? roleN : n;
+  let govs = GOVS.filter(g => g.id !== 'damascus' && g.re.test(gN)).map(g => g.id);
+  if (DAMASCUS_ONLY.test(gN)) govs.unshift('damascus');
+  if (NES.test(gN)) for (const g of ['deirezzor', 'raqqa', 'hasakah']) if (!govs.includes(g)) govs.push(g);
+  if (NWS.test(gN)) for (const g of ['idlib', 'aleppo']) if (!govs.includes(g)) govs.push(g);
+  if (ALL_SYRIA.test(gN)) govs.push('all');
+  if (REMOTE.test(gN)) govs.push('remote');
+  if (!govs.length && ABROAD.test(gN)) govs.push('abroad');
   govs = [...new Set(govs)];
   if (!govs.length) govs = ['unknown'];
 
@@ -529,7 +652,7 @@ export function moderate(text, c = {}, opts = {}) {
 }
 
 // عنوان «غير واضح»: مدينة فقط، عنوان فقرة، أو كلمة عامة ← غير مصنّف
-const SECTION_TITLE = new RegExp('^(ال)?(' + ['مهام', 'المهام والمسؤوليات', 'مهام والمسؤوليات', 'المهام والمسؤوليات الرئيسية', 'المسؤوليات', 'المتطلبات', 'الشروط', 'المؤهلات', 'الخبرات', 'الوصف الوظيفي', 'وصف الوظيفة', 'المزايا', 'طريقة التقديم', 'للتقديم', 'ملاحظة', 'ملاحظات', 'التفاصيل', 'تفاصيل', 'مطلوب', 'مطلوبين', 'مطلوب للعمل', 'وظائف', 'وظيفة', 'وظائف شاغرة', 'المسمى الوظيفي', 'الشاغر الوظيفي', 'المسمى', 'اسم الوظيفة', 'فرصة عمل', 'فرص عمل', 'وظيفة شاغرة', 'شاغر', 'إعلان', 'إعلان توظيف', 'عاجل', 'responsibilities', 'requirements', 'qualifications', 'duties', 'job description', 'how to apply', 'vacancy', 'job', 'jobs', 'hiring'].map(w => norm(w).replace(/^ال/, '')).join('|') + ')\\s*[:：\\-–—.]?$', 'i');
+const SECTION_TITLE = new RegExp('^(ال)?(' + ['مهام', 'المهام والمسؤوليات', 'مهام والمسؤوليات', 'المهام والمسؤوليات الرئيسية', 'المسؤوليات', 'المتطلبات', 'الشروط', 'المؤهلات', 'الخبرات', 'الوصف الوظيفي', 'وصف الوظيفة', 'المزايا', 'طريقة التقديم', 'للتقديم', 'ملاحظة', 'ملاحظات', 'التفاصيل', 'تفاصيل', 'مطلوب', 'مطلوبين', 'مطلوب للعمل', 'وظائف', 'وظيفة', 'وظائف شاغرة', 'المسمى الوظيفي', 'الشاغر الوظيفي', 'المسمى', 'اسم الوظيفة', 'فرصة عمل', 'فرص عمل', 'وظيفة شاغرة', 'شاغر', 'إعلان', 'إعلان توظيف', 'عاجل', 'responsibilities', 'requirements', 'qualifications', 'duties', 'job description', 'how to apply', 'vacancy', 'job', 'jobs', 'hiring', 'من نحن', 'نبذة عنا', 'نبذة عن المنظمة', 'نبذة تعريفية', 'عن المنظمة', 'عن المؤسسة', 'عن الشركة', 'عن الجمعية', 'about us', 'who we are', 'about the organization', 'المهارات', 'مكان العمل', 'موقع العمل', 'الراتب', 'مدة العقد'].map(w => norm(w).replace(/^ال/, '')).join('|') + ')\\s*[:：\\-–—.]?$', 'i');
 export function badTitle(t) {
   const n = norm(String(t || '')).replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
   if (n.length < 3) return true;

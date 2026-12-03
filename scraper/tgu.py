@@ -1039,7 +1039,7 @@ async def lib_group(client, ctx, arch, media_of):
         ctx.log(f"مجموعة المكتبة: {e}")
         return
     g = t.get("group")
-    if not g or (not t.get("post") and not t.get("drop") and not t.get("hide") and not t.get("need")):
+    if not g or (not t.get("post") and not t.get("drop") and not t.get("hide") and not t.get("need") and not t.get("recap")):
         if g and t.get("left"):
             ctx.log(f"📂 مكتبة @{g}: لا مهام جاهزة • بقي {t.get('left')}")
         return
@@ -1092,6 +1092,22 @@ async def lib_group(client, ctx, arch, media_of):
             except Exception:  # noqa
                 pass
             done["dropped"] = [r["id"] for r in drop]
+        # 4.1: وصف جديد لملفات عدّلها المشرف من البوت
+        rc = []
+        for r in t.get("recap", []):
+            try:
+                await client.edit_message(ent, r["gmsg"], r.get("caption", ""), parse_mode="html")
+                rc.append(r["id"])
+            except errors.MessageNotModifiedError:
+                rc.append(r["id"])
+            except errors.FloodWaitError:
+                raise
+            except Exception as e:  # noqa
+                ctx.log(f"تحديث وصف ملف {r['id']}: {type(e).__name__}")
+                rc.append(r["id"])   # لا نعيد المحاولة بلا نهاية
+            await asyncio.sleep(1.2)
+        if rc:
+            done["recapped"] = rc
         dl = getattr(ctx, "lib_deadline", None)
         for r in t.get("post", []):
             if ctx.left() < 75 or (dl and time.time() > dl):
@@ -1119,7 +1135,7 @@ async def lib_group(client, ctx, arch, media_of):
     finally:
         n_ok = getattr(ctx, "_g_n", 0) + len(done["posted"])
         ctx.log(f"📂 مكتبة @{g}: مهام {len(t.get('post', []))} • نُقل {n_ok} ملفاً • بقي {max(0, int(t.get('left', 0)) - n_ok)}" + (f" • ⚠️ {miss} غير موجود في الأرشيف" if miss else "") + (" • 🎯 التركيز على البوتات" if t.get("focus") else ""))
-        if done["posted"] or done["dropped"] or "hidden" in done:
+        if done["posted"] or done["dropped"] or done.get("recapped") or "hidden" in done:
             try:
                 ctx.api("/tg/libgroup", done)
             except Exception as e:  # noqa

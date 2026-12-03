@@ -11,6 +11,9 @@ for (const t of CASES) {
   for (const d of t.drop || []) if (out.includes(d)) errs.push('بقي ما يجب حذفه: ' + d);
   if (t.title && !String(c.title).includes(t.title)) errs.push(`العنوان «${c.title}» لا يحتوي «${t.title}»`);
   if (t.ok && js.verdict === 'reject') errs.push('رُفض الإعلان: ' + js.why.join('، '));
+  for (const sp of t.specs || []) if (!c.specs.includes(sp)) errs.push(`الاختصاص «${sp}» ناقص (المصنَّف: ${c.specs.join(',')})`);
+  for (const sp of t.nospecs || []) if (c.specs.includes(sp)) errs.push(`اختصاص خاطئ «${sp}» (المصنَّف: ${c.specs.join(',')})`);
+  if (t.govs && c.govs.join(',') !== t.govs) errs.push(`المحافظة «${c.govs.join(',')}» بدل «${t.govs}»`);
   if (errs.length) { bad++; console.log('❌ ' + t.name + '\n   ' + errs.join('\n   ')); } else console.log('✅ ' + t.name);
 }
 if (bad) { console.log(`\n${bad} حالة فشلت`); process.exit(1); }
