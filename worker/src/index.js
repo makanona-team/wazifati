@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.1.4';
+const VERSION = '4.1.5';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -2204,7 +2204,7 @@ export class Db {
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('spec41',?)`, rows.length < 300 ? 'done' : String(rows[rows.length - 1].id));
       if (ch) this.evAdd('spec41', '', ch);
     }
-    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5') {   // 4.0.18: «تابع منصة … للوظائف 👇»، الهاشتاغات، وعناوين «المسمى الوظيفي | Position»
+    if (!this._pfix && (this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '6') {   // 4.0.18: «تابع منصة … للوظائف 👇»، الهاشتاغات، وعناوين «المسمى الوظيفي | Position»
       this._pfix = true;
       for (const r of this.q(`SELECT id, title, text FROM jobs WHERE created > ?`, Date.now() - 30 * DAY)) {
         const t = this.cleanKeep(r.text || '');
@@ -2212,7 +2212,7 @@ export class Db {
         if (isLabelTitle(r.title || '') || /^\s*#/.test(r.text || '') || /^(ال)?(منظمه|شركه|مؤسسه|جمعيه|هيئه)\s*[^\s]{1,25}$/.test(norm(r.title || ''))) { const f = findTitle(t || r.text || ''); if (f && !isLabelTitle(f)) ti = f; }
         if ((t && t !== r.text) || ti !== r.title) this.run(`UPDATE jobs SET text=?, title=?, hay=NULL, updated=? WHERE id=?`, t || r.text, ti, Date.now(), r.id);   // updated ← يُعدَّل منشور القناة أيضاً
       }
-      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','5')`);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','6')`);
     }
     if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '2') {   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
       this._mfix = true;
@@ -3298,7 +3298,7 @@ export class Db {
     try { await this.ensureHook(origin); } catch (_) { /* */ }
     try { out.apk = await this.apkPin(cfg, origin); } catch (e) { out.apk = String(e).slice(0, 100); }
     try { await this.subsDaily(cfg); } catch (_) { /* */ }
-    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '5' || (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1' || (this.one(`SELECT v FROM meta WHERE k='weak_fix'`) || {}).v !== '1' || (this.one(`SELECT v FROM meta WHERE k='spec41'`) || {}).v !== 'done') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
+    try { if ((this.one(`SELECT v FROM meta WHERE k='promo_fix'`) || {}).v !== '6' || (this.one(`SELECT v FROM meta WHERE k='gender_fix'`) || {}).v !== '1' || (this.one(`SELECT v FROM meta WHERE k='weak_fix'`) || {}).v !== '1' || (this.one(`SELECT v FROM meta WHERE k='spec41'`) || {}).v !== 'done') this.ingest({ posts: [] }); } catch (_) { /* */ }   // تنظيف الترويج حتى لو كان الجلب متوقفاً
     out.review = await this.reviewTick();
     try { this.secBackfill(); } catch (_) { /* */ }
     try { await this.srcWeekly(); } catch (_) { /* */ }
