@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.1.3';
+const VERSION = '4.1.4';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -2433,8 +2433,14 @@ export class Db {
   }
 
   report(b) {
-    const id = +b.id;
-    this.run(`UPDATE sources SET last_run=?, created=COALESCE(created, ?) WHERE id=?`, Date.now(), Date.now(), id);
+    const id = +b.id, now = Date.now(), STALE = 30 * 60e3;
+    // 4.1.3: تقرير المصدر كان 3–4 عمليات UPDATE لكل مصدر في كل جولة (أكبر مصدر للكتابات). الآن عملية واحدة، وفقط عند تغيّر شيء
+    // أو مرور 30 دقيقة على آخر ختم زمني.
+    const cur = this.one(`SELECT created, last_run, last_try, last_ok, last_err, last_count, fail_since, state, mark FROM sources WHERE id=?`, id);
+    if (!cur) return json({ ok: true });
+    const sets = [], vals = [];
+    const put = (col, v) => { sets.push(col + '=?'); vals.push(v); };
+    if (!cur.created || now - (cur.last_run || 0) > STALE) { put('last_run', now); if (!cur.created) put('created', now); }
     if (b.resolved && b.resolved.kind) {
       const { kind, value } = b.resolved;
       const nk = sourceKey(kind, value);
@@ -2442,11 +2448,17 @@ export class Db {
       if (clash) this.run(`UPDATE sources SET enabled=0, kind=?, last_err=? WHERE id=?`, kind, 'مكرر مع مصدر آخر', id);
       else this.run(`UPDATE sources SET kind=?, value=?, nkey=? WHERE id=?`, kind, value, nk, id);
     }
-    if (b.state != null) this.run(`UPDATE sources SET state=? WHERE id=?`, String(b.state).slice(0, 20000), id);
-    if (b.mark != null) this.run(`UPDATE sources SET mark=? WHERE id=?`, String(b.mark).slice(0, 4000), id);
+    if (b.state != null) { const v = String(b.state).slice(0, 20000); if (v !== cur.state) put('state', v); }
+    if (b.mark != null) { const v = String(b.mark).slice(0, 4000); if (v !== cur.mark) put('mark', v); }
     if (b.name) this.run(`UPDATE sources SET name=? WHERE id=? AND (name=value OR name=orig OR name='' OR name IS NULL)`, String(b.name).slice(0, 60), id);
-    if (b.ok) this.run(`UPDATE sources SET last_try=?, last_ok=?, last_err=NULL, last_count=?, fail_since=NULL WHERE id=?`, Date.now(), Date.now(), +b.count || 0, id);
-    else this.run(`UPDATE sources SET last_try=?, last_err=?, fail_since=COALESCE(fail_since, ?) WHERE id=?`, Date.now(), String(b.err || 'خطأ').slice(0, 200), Date.now(), id);
+    if (b.ok) {
+      const cnt = +b.count || 0;
+      if (cur.last_err != null || cur.fail_since != null || cur.last_count !== cnt || now - (cur.last_ok || 0) > STALE) { put('last_try', now); put('last_ok', now); put('last_err', null); put('last_count', cnt); put('fail_since', null); }
+    } else {
+      const err = String(b.err || 'خطأ').slice(0, 200);
+      if (cur.last_err !== err || now - (cur.last_try || 0) > STALE) { put('last_try', now); put('last_err', err); if (cur.fail_since == null) put('fail_since', now); }
+    }
+    if (sets.length) this.run(`UPDATE sources SET ${sets.join(', ')} WHERE id=?`, ...vals, id);
     if (b.final) {
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('last_run',?)`, String(Date.now()));
       this.autoDisable();
