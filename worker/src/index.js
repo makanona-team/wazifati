@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles } from './cv.js';
 
-const VERSION = '4.1.2';
+const VERSION = '4.1.3';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -197,8 +197,13 @@ export class Db {
   }
 
   // 3.9.4: عدّاد القراءات (Cloudflare يحسب الصفوف المقروءة؛ الحد المجاني 5 ملايين يومياً للحساب)
-  rr(c) { const n = (c && c.rowsRead) || 0; if (n) { this._rmap = this._rmap || {}; const st = ALS.getStore(); const t = (st && st.tag) || this._tag || 'other'; this._rmap[t] = (this._rmap[t] || 0) + n;
-    const sb = (st && st.sub) || t; this._smap = this._smap || {}; this._smap[sb] = (this._smap[sb] || 0) + n; } }
+  rr(c) {
+    const n = (c && c.rowsRead) || 0, w = (c && c.rowsWritten) || 0; if (!n && !w) return;
+    const st = ALS.getStore(); const t = (st && st.tag) || this._tag || 'other'; const sb = (st && st.sub) || t;
+    if (n) { this._rmap = this._rmap || {}; this._rmap[t] = (this._rmap[t] || 0) + n; this._smap = this._smap || {}; this._smap[sb] = (this._smap[sb] || 0) + n; }
+    // 4.1.3: عدّاد الكتابات (الحد المجاني 100 ألف يومياً) حسب الجزء والعملية
+    if (w) { this._wmap = this._wmap || {}; this._wmap[t] = (this._wmap[t] || 0) + w; this._wsmap = this._wsmap || {}; this._wsmap[sb] = (this._wsmap[sb] || 0) + w; }
+  }
   q(query, ...b) { const c = this.sql.exec(query, ...b); const r = c.toArray(); this.rr(c); return r; }
   one(query, ...b) { return this.q(query, ...b)[0]; }
   run(query, ...b) { const c = this.sql.exec(query, ...b); this.rr(c); }
@@ -563,7 +568,14 @@ export class Db {
         const acc = (((j.data || {}).viewer || {}).accounts || [])[0] || {};
         const rows = Object.values(acc)[0] || [];
         const n = rows.reduce((a, x) => a + (+(Object.values(x.sum || {})[0]) || 0), 0);
-        this._cf = { d: day, n, at: Date.now(), err: '' };
+        let w = null;
+        try {
+          const rw = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers: { Authorization: 'Bearer ' + this.env.CF_API_TOKEN, 'content-type': 'application/json' },
+            body: JSON.stringify({ query: `{ viewer { accounts(filter: {accountTag: "${this.env.CF_ACCOUNT_ID}"}) { durableObjectsPeriodicGroups(limit: 10000, filter: {date: "${day}"}) { sum { rowsWritten } } } } }` }) });
+          const jw = await rw.json().catch(() => ({}));
+          if (!(jw.errors && jw.errors.length)) { const ac = (((jw.data || {}).viewer || {}).accounts || [])[0] || {}; w = (ac.durableObjectsPeriodicGroups || []).reduce((a, x) => a + (+((x.sum || {}).rowsWritten) || 0), 0); }
+        } catch (_) { /* */ }
+        this._cf = { d: day, n, at: Date.now(), err: '', ...(w != null ? { w } : (this._cf && this._cf.d === day && this._cf.w != null ? { w: this._cf.w } : {})) };
         this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('cf_reads',?)`, JSON.stringify(this._cf));
         return this._cf;
       }
@@ -572,27 +584,35 @@ export class Db {
     } finally { this._cfBusy = 0; }
     return this._cf;
   }
+  writesEff() { const rd = this.readsToday(), cf = this._cf && this._cf.d === this.utcDay() ? (this._cf.w || 0) : 0; return Math.max(rd.wn || 0, cf); }
+  writesProj() { const d = new Date(), frac = Math.max(2 / 24, (d.getUTCHours() * 60 + d.getUTCMinutes()) / 1440); return Math.round(100 * this.writesEff() / 1e5 / frac); }
   utcResetIn() { const d = new Date(); d.setUTCHours(24, 0, 0, 0); return d.getTime(); }
   readsToday() {
     if (!this._rday || this._rday.d !== this.utcDay()) {
       let v = {}; try { v = JSON.parse((this.one(`SELECT v FROM meta WHERE k='rr_utc'`) || {}).v || '{}'); } catch (_) { /* */ }
-      this._rday = v.d === this.utcDay() ? v : { d: this.utcDay(), n: 0, w: 0 };
+      this._rday = v.d === this.utcDay() ? v : { d: this.utcDay(), n: 0, w: 0, wn: 0, ww: 0, wt: {}, ws: {} };
     }
     return this._rday;
   }
   async readsFlush(force) {
-    if (!this._rmap) return;
+    if (!this._rmap && !this._wmap) return;
     const now = Date.now();
-    if (!force && now - (this._rfAt || 0) < 60e3) return;
+    // 4.1.3: كل 5 دقائق بدل كل دقيقة (العدّاد نفسه كان يكتب عشرات الصفوف كل دقيقة)
+    if (!force && now - (this._rfAt || 0) < 300e3) return;
     this._rfAt = now;
-    const m = this._rmap; this._rmap = null;
-    const tot = Object.values(m).reduce((a, b) => a + b, 0);
-    if (!tot) return;
+    const m = this._rmap || {}; this._rmap = null;
+    const wm = this._wmap || {}; this._wmap = null; const wsm = this._wsmap || {}; this._wsmap = null;
+    const tot = Object.values(m).reduce((a, b) => a + b, 0), wtot = Object.values(wm).reduce((a, b) => a + b, 0);
+    if (!tot && !wtot) return;
     const st0 = ALS.getStore(), prevTag = st0 && st0.tag; if (st0) st0.tag = 'meter';
     for (const [t, n] of Object.entries(m)) this.evAdd('rr', t, n);
     const sm = this._smap || {}; this._smap = null;
     for (const [t, n] of Object.entries(sm)) if (n >= 50) this.evAdd('rs', t, n);   // 4.0.5: تفصيل حسب العملية
     const rd = this.readsToday(); rd.n += tot;
+    rd.wn = (rd.wn || 0) + wtot; rd.wt = rd.wt || {}; rd.ws = rd.ws || {};
+    for (const [t, n] of Object.entries(wm)) rd.wt[t] = (rd.wt[t] || 0) + n;
+    for (const [t, n] of Object.entries(wsm)) if (n >= 20) rd.ws[t] = (rd.ws[t] || 0) + n;
+    if (Object.keys(rd.ws).length > 14) rd.ws = Object.fromEntries(Object.entries(rd.ws).sort((a, b) => b[1] - a[1]).slice(0, 12));
     this.ctx.waitUntil(this.cfReads().catch(() => {}));
     const LIM = 5e6, pct = Math.round(100 * this.readsEff() / LIM);
     const cfg = this.rqCfg();
@@ -609,6 +629,21 @@ export class Db {
       if (pct >= 70 && cfg.auto && !cfg.eco) { this.rqSet({ ecoUntil: this.utcResetIn() }); auto = '\n\n🟡 فعّلت «الوضع الاقتصادي» تلقائياً حتى 3:00 فجراً (تصفير العداد).'; }
       const top = Object.entries(this.evBy('rr', 1).reduce((o, x) => (o[x.v] = x.n, o), {})).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([t, n]) => `${this.readTagName(t)} ${Math.round(100 * n / Math.max(1, rd.n))}%`).join(' • ');
       this.ctx.waitUntil(this.notifyAdmins(`${lvl === 3 ? '🔴' : lvl === 2 ? '🟠' : '🟡'} القراءات اليوم ${pct}% من الحد المجاني (${(rd.n / 1e6).toFixed(2)} مليون من 5)\n${top}${auto}\n\nالتحكم: 🛠 لوحة التحكم ← 🧯 القراءات`));
+    }
+    // 4.1.3: حماية الكتابات (حد Cloudflare 100 ألف يومياً): 50% تحذير • 70% اقتصادي • 80% تجميد حتى 3:00 فجراً
+    const wpct = Math.round(100 * this.writesEff() / 1e5), cfgW = this.rqCfg();
+    if (wpct >= 80 && cfgW.auto && !cfgW.frozen) {
+      this.rqSet({ freezeUntil: this.utcResetIn() });
+      this.ctx.waitUntil(this.notifyAdmins(`🧊 الكتابات ${wpct}% من الحد المجاني — جمّدتُ الجلب والقناة والمكتبة تلقائياً حتى 3:00 فجراً حتى لا يتوقف التطبيق والبوت.\nللإلغاء: 🛠 لوحة التحكم ← 🧯 القراءات ← «❄️ إلغاء التجميد»`));
+    }
+    const wl = wpct >= 80 ? 3 : wpct >= 70 ? 2 : wpct >= 50 ? 1 : 0;
+    if (wl > (rd.ww || 0)) {
+      rd.ww = wl;
+      let auto = '';
+      if (wpct >= 70 && cfgW.auto && !cfgW.eco) { this.rqSet({ ecoUntil: this.utcResetIn() }); auto = '\n\n🟡 فعّلت «الوضع الاقتصادي» تلقائياً حتى 3:00 فجراً.'; }
+      const wt = Object.entries(rd.wt || {}), wsum = wt.reduce((a, [, n]) => a + n, 0) || 1;
+      const top = wt.sort((a, b) => b[1] - a[1]).slice(0, 4).map(([t, n]) => `${this.readTagName(t)} ${Math.round(100 * n / wsum)}%`).join(' • ');
+      this.ctx.waitUntil(this.notifyAdmins(`${wl === 3 ? '🔴' : wl === 2 ? '🟠' : '🟡'} الكتابات اليوم ${wpct}% من الحد المجاني (${Math.round(this.writesEff() / 1000)} ألف من 100)\n${top}${auto}\n\nالتحكم: 🛠 لوحة التحكم ← 🧯 القراءات`));
     }
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('rr_utc',?)`, JSON.stringify(rd));
     if (st0) st0.tag = prevTag;
@@ -1215,7 +1250,15 @@ export class Db {
       const days = this.q(`SELECT day, SUM(n) n FROM ev WHERE k='rr' AND day>? GROUP BY day ORDER BY day DESC`, this.dayDm(7));
       const hm = t => new Date(t + 3 * H).toISOString().slice(11, 16);
       const bar = '▰'.repeat(Math.min(10, Math.round(pct / 10))) + '▱'.repeat(Math.max(0, 10 - Math.round(pct / 10)));
-      text = `🧯 القراءات (حد Cloudflare المجاني: 5 ملايين صف يومياً، يُصفَّر 3:00 فجراً)\n\nاليوم: ${(eff / 1e6).toFixed(2)} مليون (${pct}%)\n${bar}\n` +
+      const wEff = this.writesEff(), wp = Math.round(100 * wEff / 1e5), fk = n => n >= 1000 ? (n / 1000).toFixed(1) + ' ألف' : String(n);
+      const wb = '▰'.repeat(Math.min(10, Math.round(wp / 10))) + '▱'.repeat(Math.max(0, 10 - Math.round(wp / 10)));
+      const wtE = Object.entries(rd.wt || {}).sort((a, b) => b[1] - a[1]).slice(0, 6), wsum = Object.values(rd.wt || {}).reduce((a, b) => a + b, 0) || 1, wsE = Object.entries(rd.ws || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
+      const wText = `✍️ الكتابات (حدها المجاني 100 ألف صف يومياً — وهي الأضيق)\nاليوم: ${fk(wEff)} (${wp}%)\n${wb}\n` +
+        (cf && cf.w != null ? `📡 رقم Cloudflare: ${fk(cf.w)} • عدّادنا: ${fk(rd.wn || 0)}\n` : `ℹ️ عدّادنا فقط: ${fk(rd.wn || 0)}\n`) +
+        (wtE.length ? 'حسب الجزء:\n' + wtE.map(([t, n]) => `• ${this.readTagName(t)}: ${fk(n)} (${Math.round(100 * n / wsum)}%)`).join('\n') + '\n' : '') +
+        (wsE.length ? '🔬 أعلى العمليات:\n' + wsE.map(([t, n]) => `• ${t}: ${fk(n)}`).join('\n') + '\n' : '') +
+        `المتوقع لنهاية اليوم: ${this.writesProj()}%\nالحماية: تحذير 50% • 🟡 اقتصادي 70% • 🧊 تجميد 80%\n\n`;
+      text = wText + `🧯 القراءات (حد Cloudflare المجاني: 5 ملايين صف يومياً، يُصفَّر 3:00 فجراً)\n\nاليوم: ${(eff / 1e6).toFixed(2)} مليون (${pct}%)\n${bar}\n` +
         (cf ? `📡 رقم Cloudflare: ${(cf.n / 1e6).toFixed(2)} م • عدّادنا: ${(rd.n / 1e6).toFixed(2)} م` : this.env.CF_API_TOKEN ? `⚠️ تعذّر رقم Cloudflare: ${(this._cf || {}).err || '…'}` : `ℹ️ العدّاد التقريبي (لرقم Cloudflare الدقيق أضف مفتاح التحليلات)`) +
         `\n\nحسب الجزء (اليوم):\n` +
         (by.map(x => `• ${this.readTagName(x.v)}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'} (${Math.round(100 * x.n / tot)}%)`).join('\n') || 'لا قراءات مسجّلة بعد.') +
