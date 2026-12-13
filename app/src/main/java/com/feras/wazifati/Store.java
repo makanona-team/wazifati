@@ -153,7 +153,7 @@ public final class Store extends SQLiteOpenHelper {
     /** الإعدادات التي تُحفظ على الخادم (تعود بعد حذف التطبيق وإعادة تثبيته). */
     static final String[] SYNC_SETS = {"specs", "govs", "sectors", "favs", "applied", "hidden", "t_cats", "t_govs"};
     static final String[] SYNC_BOOLS = {"unk", "notify", "hide_expired", "remind", "quiet", "show_match", "cv_notify", "hide_doubt", "t_notify", "notify_training"};
-    static final String[] SYNC_INTS = {"digest_hour", "quiet_from", "quiet_to", "cv_threshold", "cv_remind", "gender_v"};
+    static final String[] SYNC_INTS = {"digest_hour", "quiet_from", "quiet_to", "cv_threshold", "cv_remind", "gender_v", "follow_days"};
 
     public static JSONObject prefsJson(Context c) throws Exception {
         JSONObject j = new JSONObject();
@@ -195,6 +195,7 @@ public final class Store extends SQLiteOpenHelper {
             case "quiet_to": return 7;
             case "cv_threshold": return 60;
             case "cv_remind": return 6;
+            case "follow_days": return 14;
             default: return 0;
         }
     }
@@ -217,23 +218,32 @@ public final class Store extends SQLiteOpenHelper {
         p(c).edit().putString("email", me.optString("email")).putString("uname", me.optString("name"))
                 .putString("photo", me.optString("photo")).putString("role", me.optString("role", "user")).apply();
         if (me.has("cv")) applyCv(c, me.optJSONObject("cv"));
+        if (me.has("cv2")) applyCv2(c, me.optJSONObject("cv2"));   // 4.1: خادم أقدم لا يرسل cv2 فلا نلمس شيئاً
     }
 
     /** 4.0.7: نسخة من ملف السيرة على الهاتف لإرفاقها تلقائياً بإيميل التقديم. */
-    public static java.io.File cvFile(Context c) {
-        java.io.File[] fs = new java.io.File(c.getFilesDir(), "cv").listFiles();
-        return fs != null && fs.length > 0 ? fs[0] : null;
+    public static java.io.File cvFile(Context c) { return cvFile(c, 1); }
+
+    /** 4.1: slot=2 للسيرة الثانية */
+    public static java.io.File cvFile(Context c, int slot) {
+        java.io.File[] fs = new java.io.File(c.getFilesDir(), slot == 2 ? "cv2" : "cv").listFiles();
+        if (fs != null) for (java.io.File f : fs) if (!f.getName().startsWith(".")) return f;
+        return null;
     }
 
-    public static void cvClear(Context c) {
-        java.io.File[] fs = new java.io.File(c.getFilesDir(), "cv").listFiles();
+    public static void cvClear(Context c) { cvClear(c, 1); }
+
+    public static void cvClear(Context c, int slot) {
+        java.io.File[] fs = new java.io.File(c.getFilesDir(), slot == 2 ? "cv2" : "cv").listFiles();
         if (fs != null) for (java.io.File f : fs) f.delete();
     }
 
-    public static void cvSave(Context c, android.net.Uri u, String name) {
+    public static void cvSave(Context c, android.net.Uri u, String name) { cvSave(c, u, name, 1); }
+
+    public static void cvSave(Context c, android.net.Uri u, String name, int slot) {
         try {
             String n = (name == null || name.trim().isEmpty() ? "CV.pdf" : name).replaceAll("[\\\\/:*?\"<>|]", "_");
-            java.io.File dir = new java.io.File(c.getFilesDir(), "cv");
+            java.io.File dir = new java.io.File(c.getFilesDir(), slot == 2 ? "cv2" : "cv");
             dir.mkdirs();
             java.io.File tmp = new java.io.File(dir, ".tmp");
             try (java.io.InputStream in = c.getContentResolver().openInputStream(u); java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
@@ -241,7 +251,8 @@ public final class Store extends SQLiteOpenHelper {
                 byte[] b = new byte[16384]; int k;
                 while ((k = in.read(b)) > 0) out.write(b, 0, k);
             }
-            cvClear(c);
+            java.io.File[] old = dir.listFiles();
+            if (old != null) for (java.io.File f : old) if (!f.getName().equals(".tmp")) f.delete();
             tmp.renameTo(new java.io.File(dir, n));
         } catch (Exception ignored) { }
     }
@@ -250,8 +261,29 @@ public final class Store extends SQLiteOpenHelper {
     public static void applyCv(Context c, JSONObject cv) {
         SharedPreferences.Editor e = p(c).edit();
         if (cv == null || cv.optJSONObject("profile") == null) { e.remove("cv_profile").remove("cv_name").remove("cv_updated"); cvClear(c); }
-        else e.putString("cv_profile", cv.optJSONObject("profile").toString()).putString("cv_name", cv.optString("name")).putLong("cv_updated", cv.optLong("updated"));
+        else {
+            e.putString("cv_profile", cv.optJSONObject("profile").toString()).putString("cv_name", cv.optString("name")).putLong("cv_updated", cv.optLong("updated"));
+            if (cv.has("label")) e.putString("cv_label", cv.optString("label"));
+        }
         e.apply();
+    }
+
+    /** 4.1: السيرة الثانية (اختيارية) */
+    public static void applyCv2(Context c, JSONObject cv) {
+        SharedPreferences.Editor e = p(c).edit();
+        if (cv == null || cv.optJSONObject("profile") == null) { e.remove("cv2_profile").remove("cv2_name").remove("cv2_updated").remove("cv2_label"); cvClear(c, 2); }
+        else e.putString("cv2_profile", cv.optJSONObject("profile").toString()).putString("cv2_name", cv.optString("name")).putLong("cv2_updated", cv.optLong("updated")).putString("cv2_label", cv.optString("label"));
+        e.apply();
+    }
+
+    /** 4.1: ملف السيرة الأنسب لهذه الفرصة (لمن رفع سيرتين)، وإلا الأولى */
+    public static java.io.File cvFileFor(Context c, Store.Job j) {
+        if (j != null && Match.profile2(c) != null && Match.profile(c) != null) {
+            Match.Result r = Match.score(c, j, Match.profile(c));
+            java.io.File f = cvFile(c, r.slot == 2 ? 2 : 1);
+            if (f != null) return f;
+        }
+        return cvFile(c, 1);
     }
 
     public static void logout(Context c) {

@@ -34,10 +34,13 @@ public final class Match {
     public static final class Result {
         public int pct;
         public final List<String> why = new ArrayList<>();
+        /** 4.1: لمن رفع سيرتين فقط: أي سيرة أنسب (1 أو 2) واسمها؛ وإلا slot=0 وlabel=null */
+        public int slot;
+        public String label;
     }
 
-    private static Profile cached;
-    private static String cachedSrc;
+    private static Profile cached, cached2;
+    private static String cachedSrc, cachedSrc2;
     private static final Pattern REQ_YEARS = Pattern.compile("(\\d{1,2})\\s*\\+?\\s*(?:years?|yrs|سنوات|سنة|عاما|عام)");
 
     public static Profile profile(Context c) {
@@ -46,6 +49,21 @@ public final class Match {
         if (s.equals(cachedSrc)) return cached;
         try { cached = parse(new JSONObject(s)); cachedSrc = s; } catch (Exception e) { cached = null; }
         return cached;
+    }
+
+    /** 4.1: السيرة الثانية (اختيارية) */
+    public static Profile profile2(Context c) {
+        String s = Store.p(c).getString("cv2_profile", "");
+        if (s.isEmpty()) return null;
+        if (s.equals(cachedSrc2)) return cached2;
+        try { cached2 = parse(new JSONObject(s)); cachedSrc2 = s; } catch (Exception e) { cached2 = null; }
+        return cached2;
+    }
+
+    /** اسم السيرة كما سمّاها المستخدم، أو اسم افتراضي */
+    public static String label(Context c, int slot) {
+        String l = Store.p(c).getString(slot == 2 ? "cv2_label" : "cv_label", "").trim();
+        return !l.isEmpty() ? l : slot == 2 ? "السيرة الثانية" : "السيرة الأولى";
     }
 
     public static boolean enabled(Context c) {
@@ -82,7 +100,20 @@ public final class Match {
         for (int i = 0; i < a.length(); i++) { String s = a.optString(i); if (!s.isEmpty()) out.add(s); }
     }
 
+    /** نسبة التطابق. إن كانت p السيرة الأولى ولدى المستخدم سيرة ثانية: الأعلى من السيرتين مع اسمها. */
     public static Result score(Context c, Store.Job j, Profile p) {
+        Result r1 = score1(c, j, p);
+        if (p == null || p != profile(c)) return r1;
+        Profile p2 = profile2(c);
+        if (p2 == null) return r1;
+        Result r2 = score1(c, j, p2);
+        Result best = r2.pct > r1.pct ? r2 : r1;
+        best.slot = best == r2 ? 2 : 1;
+        best.label = label(c, best.slot);
+        return best;
+    }
+
+    private static Result score1(Context c, Store.Job j, Profile p) {
         Result r = new Result();
         if (p == null) return r;
         if (j.hay == null) j.hay = Search.hay(j);

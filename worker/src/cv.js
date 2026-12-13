@@ -160,3 +160,48 @@ export function diffProfiles(oldP, newP) {
     years: [oldP.years || 0, newP.years || 0],
   };
 }
+
+// ===== 4.2: نسبة تطابق فرصة مع سيرة (نسخة الخادم من Match.java في التطبيق — للبوت) =====
+const STRIP_AL = /(^|\s)(وال|بال|كال|فال|لل|ال)(?=\S{2,})/g;
+export function cvNorm(s) {
+  return norm(s).replace(/[^\p{L}\p{Nd}&]+/gu, ' ').replace(STRIP_AL, '$1').replace(/\s+/g, ' ').trim();
+}
+const TITLE_STOP = new Set(['senior', 'junior', 'field', 'project', 'program', 'programme', 'assistant', 'officer', 'manager', 'مسوول', 'مساعد']);
+const REQ_YEARS = /(\d{1,2})\s*\+?\s*(?:years?|yrs|سنوات|سنة|سنه|عاما|عام)/g;
+
+/** يُحضّر الملف المحلل مرة واحدة (كلمات مطبّعة) لاستخدامه مع فرص كثيرة. */
+export function cvPrep(profile) {
+  if (!profile) return null;
+  const specs = new Map((profile.specs || []).map(s => [s.id, s.pct || 0]));
+  const words = [...new Set((profile.words || []).map(cvNorm).filter(w => w.length >= 3))];
+  const titleWords = [];
+  for (const t of profile.titles || []) for (const w of cvNorm(t).split(' ')) if (w.length >= 4 && !TITLE_STOP.has(w) && !titleWords.includes(w)) titleWords.push(w);
+  return { specs, words, titleWords, govs: new Set(profile.govs || []), years: profile.years || 0 };
+}
+
+/** j: صف فرصة (title, org, text, specs, govs). prefGovs: محافظات المستخدم المختارة. يعيد 0..100 */
+export function cvScore(p, j, prefGovs) {
+  if (!p) return 0;
+  const hay = ' ' + cvNorm([j.title, j.org, j.text].join(' ')) + ' ';
+  let pts = 0, best = 0;
+  for (const s of String(j.specs || '').split(',')) { const v = p.specs.get(s); if (v != null && v > best) best = v; }
+  pts += best * 0.5;
+  let hits = 0;
+  for (const w of p.words) {
+    const shortLatin = w.length <= 3 && /^[a-z&]+$/.test(w);
+    if (shortLatin ? hay.includes(' ' + w + ' ') : hay.includes(w)) { if (++hits >= 3) break; }
+  }
+  pts += Math.min(3, hits) * 10;
+  const tn = ' ' + cvNorm(j.title) + ' ';
+  if (p.titleWords.some(w => tn.includes(w))) pts += 15;
+  const jg = String(j.govs || '').split(',').filter(Boolean);
+  const mine = new Set([...p.govs, ...(prefGovs || [])]);
+  if (jg.includes('all') || jg.includes('remote') || jg.some(g => mine.has(g))) pts += 5;
+  else if (jg.includes('abroad')) pts -= 10;
+  let req = 0, m;
+  const t = String(j.text || '').toLowerCase();
+  REQ_YEARS.lastIndex = 0;
+  while ((m = REQ_YEARS.exec(t))) { const y = +m[1]; if (y <= 20) req = Math.max(req, y); }
+  if (req > 0 && p.years > 0) { if (p.years >= req) pts += 5; else if (req - p.years >= 2) pts -= 10; }
+  return Math.max(0, Math.min(100, Math.round(pts)));
+}

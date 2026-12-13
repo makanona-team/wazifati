@@ -86,7 +86,7 @@ public class MainActivity extends Activity {
     private boolean useFilter = true, onlyNew = false, onlyShared = false;
     private int savedMode = 0;
     private boolean sortMatch = false;
-    private static final int PICK_CV = 77;
+    private static final int PICK_CV = 77, PICK_CV2 = 78;
     private JobAdapter adapter;
     private TextView countLabel;
 
@@ -1169,7 +1169,7 @@ public class MainActivity extends Activity {
         String msg = applyMessage(j);
         LinearLayout c = card(this);
         c.addView(text(this, "⚡ تقديم سريع", 15, TEXT, true));
-        c.addView(text(this, "التقطنا طرق التواصل من نص الإعلان، مع رسالة جاهزة يمكنك تعديلها." + (Store.cvFile(this) != null ? " 📎 سيرتك الذاتية تُرفق تلقائياً بالإيميل." : " ارفع سيرتك من «المزيد ← سيرتي الذاتية» لتُرفق تلقائياً بالإيميل."), 12, MUTED, false), lpm(this, -1, -2, 2, 6));
+        c.addView(text(this, "التقطنا طرق التواصل من نص الإعلان، مع رسالة جاهزة يمكنك تعديلها." + (Store.cvFile(this) != null ? (Store.cvFile(this, 2) != null ? " 📎 الأنسب من سيرتيك يُرفق تلقائياً بالإيميل." : " 📎 سيرتك الذاتية تُرفق تلقائياً بالإيميل.") : " ارفع سيرتك من «المزيد ← سيرتي الذاتية» لتُرفق تلقائياً بالإيميل."), 12, MUTED, false), lpm(this, -1, -2, 2, 6));
         for (String e : mails) {
             Button b = button(this, "✉️ إيميل: " + e, true);
             b.setOnClickListener(v -> { trackApply(j, "📧 إيميل"); sendApplyMail(j, e, msg); });
@@ -1349,7 +1349,7 @@ public class MainActivity extends Activity {
     /** 4.0.7: إيميل التقديم برسالة جاهزة، مع إرفاق ملف السيرة تلقائياً إن كان محفوظاً على الهاتف */
     private void sendApplyMail(Store.Job j, String to, String msg) {
         String subj = "طلب توظيف: " + j.title;
-        java.io.File cv = Store.cvFile(this);
+        java.io.File cv = Store.cvFileFor(this, j);   // 4.1: الأنسب من السيرتين لهذه الفرصة
         if (cv != null) {
             try {
                 Uri uri = androidx.core.content.FileProvider.getUriForFile(this, "com.feras.wazifati.files", cv);
@@ -1402,7 +1402,7 @@ public class MainActivity extends Activity {
         try {
             new AlertDialog.Builder(this).setTitle("هل قدّمت على هذه الفرصة؟")
                     .setMessage(o.optString("t") + (o.optString("o").isEmpty() ? "" : "\n" + o.optString("o")))
-                    .setPositiveButton("✅ نعم قدّمت", (d, w) -> { Apps.set(this, fj, fid, "applied", null); Toast.makeText(this, "📋 أُضيفت إلى «طلباتي» — سنسألك بعد أسبوعين إن وصلك رد", Toast.LENGTH_LONG).show(); })
+                    .setPositiveButton("✅ نعم قدّمت", (d, w) -> { Apps.set(this, fj, fid, "applied", null); Toast.makeText(this, "📋 أُضيفت إلى «طلباتي» — سنسألك بعد " + Apps.followText(this) + " إن وصلك رد", Toast.LENGTH_LONG).show(); })
                     .setNeutralButton("⏳ ليس بعد", (d, w) -> { Apps.set(this, fj, fid, "later", null); Toast.makeText(this, "سنذكّرك قبل انتهاء الموعد ⏰", Toast.LENGTH_SHORT).show(); })
                     .setNegativeButton("✖ لا يهمني", (d, w) -> Apps.set(this, null, fid, null, null)).show();
         } catch (Exception ignored) { }
@@ -1441,6 +1441,9 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         sv.addView(box);
+        // 4.1: متى نسألك «هل وصلك رد؟» (أسبوعان افتراضياً كما كان)
+        box.addView(text(this, "⏰ اسألني «هل وصلك رد؟» بعد التقديم بـ:", 13, MUTED, false));
+        box.addView(choiceRow("follow_days", new int[]{7, 14}, new String[]{"أسبوع", "أسبوعين"}), lpm(this, -1, -2, 0, 6));
         JSONObject a = Apps.all(this);
         List<String[]> ids = Apps.list(this, appsFilter);
         if (ids.isEmpty()) {
@@ -1461,6 +1464,7 @@ public class MainActivity extends Activity {
             int col = "accepted".equals(s) ? GREEN : "rejected".equals(s) ? RED : "interview".equals(s) || "contact".equals(s) ? ORANGE : PRIMARY;
             c.addView(text(this, Apps.label(s), 14, col, true), lpm(this, -1, -2, 4, 0));
             String meta = (o.optLong("at") > 0 ? "📅 قدّمت: " + df.format(new java.util.Date(o.optLong("at"))) : "") + (o.optString("m").isEmpty() ? "" : "  •  " + o.optString("m"))
+                    + (o.optString("cv").isEmpty() ? "" : "\n📄 السيرة المرسلة: " + o.optString("cv"))
                     + (o.optString("dl").isEmpty() ? "" : "\n⏳ آخر موعد: " + o.optString("dl"));
             if (!meta.trim().isEmpty()) c.addView(text(this, meta.trim(), 12, MUTED, false));
             if (!o.optString("n").isEmpty()) c.addView(text(this, "📝 " + o.optString("n"), 13, TEXT, false), lpm(this, -1, -2, 4, 0));
@@ -1924,7 +1928,7 @@ public class MainActivity extends Activity {
         if (Store.daysLeft(j) < 0 && Store.daysLeft(j) != Integer.MIN_VALUE) { TextView dl = text(this, "⛔ انتهى التقديم", 14, RED, true); dl.setPadding(0, dp(this, 6), 0, 0); c.addView(dl); }
         if (Match.enabled(this) && !j.tender()) {
             Match.Result mr = Match.score(this, j, Match.profile(this));
-            TextView mt = text(this, "🎯 مناسبة لك " + mr.pct + "%" + (mr.why.isEmpty() ? "" : "\nيطابق: " + String.join("، ", mr.why)), 14, Match.color(mr.pct), true);
+            TextView mt = text(this, "🎯 مناسبة لك " + mr.pct + "%" + (mr.label == null ? "" : "\n📄 الأنسب لها: " + mr.label) + (mr.why.isEmpty() ? "" : "\nيطابق: " + String.join("، ", mr.why)), 14, Match.color(mr.pct), true);
             mt.setPadding(0, dp(this, 8), 0, 0);
             c.addView(mt);
         }
@@ -3316,6 +3320,8 @@ public class MainActivity extends Activity {
             return c;
         }
         long upd = Store.p(this).getLong("cv_updated", 0);
+        Match.Profile p2 = Match.profile2(this);
+        if (p2 != null) c.addView(text(this, "1️⃣ " + Match.label(this, 1), 14, PRIMARY, true));
         c.addView(oneLine(text(this, "📎 " + Store.p(this).getString("cv_name", "") + " • آخر تحديث " + ago(upd), 12, MUTED, false)));
         if (Store.cvFile(this) == null) {
             Button re = button(this, "📎 أعد رفع الملف ليُرفق تلقائياً بإيميلات التقديم", false);
@@ -3358,7 +3364,9 @@ public class MainActivity extends Activity {
         c.addView(text(this, "تذكير بتحديث السيرة:", 13, TEXT, false));
         c.addView(choiceRow("cv_remind", new int[]{0, 3, 6}, new String[]{"بدون", "كل 3 أشهر", "كل 6 أشهر"}));
 
-        Button del = button(this, "🗑 حذف سيرتي", false);
+        c.addView(cv2Section(p2), lpm(this, -1, -2, 12, 0));
+
+        Button del = button(this, p2 != null ? "🗑 حذف السيرة الأولى" : "🗑 حذف سيرتي", false);
         del.setOnClickListener(v -> new AlertDialog.Builder(this).setMessage("حذف سيرتك الذاتية وتحليلها من حسابك نهائياً؟")
                 .setPositiveButton("حذف", (d, w) -> post("/cv/delete", new JSONObject(), r -> {
                     Store.applyCv(this, null);
@@ -3369,6 +3377,69 @@ public class MainActivity extends Activity {
         c.addView(del, lpm(this, -1, -2, 10, 0));
         return c;
     }
+
+    /** 4.1: سيرة ثانية اختيارية (مثلاً سيرة «MEAL» وأخرى «مشاريع وتفتيش»): كل فرصة تُقارن بالسيرتين ويظهر الأنسب */
+    private View cv2Section(Match.Profile p2) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        if (p2 == null) {
+            c.addView(text(this, "لديك أكثر من سيرة لمجالات مختلفة؟ أضف سيرة ثانية (اختياري)، فنقارن كل فرصة بالسيرتين ونخبرك أيهما ترسل، وتُرفق الأنسب تلقائياً.", 12, MUTED, false));
+            Button add = button(this, "➕ أضف سيرة ثانية (اختياري)", false);
+            add.setOnClickListener(v -> pickCv(2));
+            c.addView(add, lpm(this, -1, -2, 6, 0));
+            return c;
+        }
+        c.addView(text(this, "2️⃣ " + Match.label(this, 2), 14, PRIMARY, true));
+        c.addView(oneLine(text(this, "📎 " + Store.p(this).getString("cv2_name", "") + " • آخر تحديث " + ago(Store.p(this).getLong("cv2_updated", 0)), 12, MUTED, false)));
+        JSONArray sp = p2.raw.optJSONArray("specs");
+        ArrayList<String> top = new ArrayList<>();
+        if (sp != null) for (int i = 0; i < Math.min(3, sp.length()); i++) top.add(sp.optJSONObject(i).optString("name") + " " + sp.optJSONObject(i).optInt("pct") + "%");
+        if (!top.isEmpty()) c.addView(text(this, "🏷 " + String.join(" • ", top), 12, TEXT, false));
+        if (Store.cvFile(this, 2) == null) c.addView(text(this, "أعد رفع الملف ليُرفق تلقائياً بإيميلات التقديم", 12, ORANGE, false));
+        LinearLayout r = row(this);
+        Button nm = button(this, "✏️ تسمية السيرتين", false);
+        nm.setOnClickListener(v -> nameCvs());
+        Button up = button(this, "🔄 تحديث", false);
+        up.setOnClickListener(v -> pickCv(2));
+        Button dl = button(this, "🗑 حذف", false);
+        dl.setOnClickListener(v -> new AlertDialog.Builder(this).setMessage("حذف السيرة الثانية «" + Match.label(this, 2) + "»؟ تبقى سيرتك الأولى كما هي.")
+                .setPositiveButton("حذف", (d, w) -> post("/cv/delete", jo("slot", 2), x -> {
+                    Store.applyCv2(this, null);
+                    all = Store.get(this).all();
+                    Toast.makeText(this, "تم حذف السيرة الثانية", Toast.LENGTH_SHORT).show();
+                    show(T_MORE);
+                })).setNegativeButton("إلغاء", null).show());
+        r.addView(nm, weight());
+        r.addView(up, weight());
+        r.addView(dl, weight());
+        c.addView(r, lpm(this, -1, -2, 6, 0));
+        return c;
+    }
+
+    /** تسمية السيرتين (تظهر في «الأنسب لها» وفي البوت وفي «طلباتي») */
+    private void nameCvs() {
+        LinearLayout b = new LinearLayout(this);
+        b.setOrientation(LinearLayout.VERTICAL);
+        b.setPadding(dp(this, 20), dp(this, 8), dp(this, 20), 0);
+        EditText e1 = input("مثلاً: مشاريع وتفتيش"), e2 = input("مثلاً: MEAL");
+        e1.setText(Store.p(this).getString("cv_label", ""));
+        e2.setText(Store.p(this).getString("cv2_label", ""));
+        b.addView(text(this, "اسم السيرة الأولى", 13, MUTED, false));
+        b.addView(e1);
+        b.addView(text(this, "اسم السيرة الثانية", 13, MUTED, false));
+        b.addView(e2);
+        new AlertDialog.Builder(this).setTitle("✏️ تسمية السيرتين").setView(b)
+                .setPositiveButton("حفظ", (d, w) -> {
+                    String l1 = cut(e1.getText().toString().trim(), 30), l2 = cut(e2.getText().toString().trim(), 30);
+                    post("/cv/label", jo("slot", 1, "label", l1), x -> post("/cv/label", jo("slot", 2, "label", l2), y -> {
+                        Store.p(this).edit().putString("cv_label", l1).putString("cv2_label", l2).apply();
+                        Toast.makeText(this, "✔ حُفظت التسمية", Toast.LENGTH_SHORT).show();
+                        show(T_MORE);
+                    }));
+                }).setNegativeButton("إلغاء", null).show();
+    }
+
+    private static String cut(String s, int n) { return s.length() > n ? s.substring(0, n) : s; }
 
     private TextView info2(String k, String v) {
         TextView t = text(this, k + ":  " + v, 13, TEXT, false);
@@ -3395,10 +3466,12 @@ public class MainActivity extends Activity {
         return r;
     }
 
-    private void pickCv() {
+    private void pickCv() { pickCv(1); }
+
+    private void pickCv(int slot) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/msword", "text/plain"});
-        try { startActivityForResult(i, PICK_CV); }
+        try { startActivityForResult(i, slot == 2 ? PICK_CV2 : PICK_CV); }
         catch (Exception e) { Toast.makeText(this, "لا يوجد مدير ملفات على الهاتف", Toast.LENGTH_LONG).show(); }
     }
 
@@ -3406,7 +3479,8 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != PICK_CV || res != RESULT_OK || data == null || data.getData() == null) return;
+        if ((req != PICK_CV && req != PICK_CV2) || res != RESULT_OK || data == null || data.getData() == null) return;
+        final int slot = req == PICK_CV2 ? 2 : 1;
         Uri u = data.getData();
         ProgressDialog pd = new ProgressDialog(this);
         pd.setMessage("جارٍ قراءة السيرة وتحليلها…");
@@ -3419,9 +3493,11 @@ public class MainActivity extends Activity {
             try {
                 String name = CvText.name(app, u);
                 String text = CvText.extract(app, u, name);
-                r = Api.post("/cv", new JSONObject().put("text", text).put("name", name));
-                Store.applyCv(app, r);
-                Store.cvSave(app, u, name);
+                JSONObject body = new JSONObject().put("text", text).put("name", name);
+                if (slot == 2) body.put("slot", 2);
+                r = Api.post("/cv", body);
+                if (slot == 2) Store.applyCv2(app, r); else Store.applyCv(app, r);
+                Store.cvSave(app, u, name, slot);
             } catch (Throwable e) { err = e.getMessage(); }
             final String fe = err;
             final JSONObject fr = r;
@@ -3430,7 +3506,10 @@ public class MainActivity extends Activity {
                 if (fe != null) { new AlertDialog.Builder(this).setTitle("تعذّرت قراءة السيرة").setMessage(fe).setPositiveButton("حسناً", null).show(); return; }
                 all = Store.get(this).all();
                 show(T_MORE);
-                cvResult(fr);
+                if (slot == 2) {
+                    Toast.makeText(this, "✅ أُضيفت السيرة الثانية — سمِّ السيرتين ليظهر الاسم مع كل فرصة", Toast.LENGTH_LONG).show();
+                    nameCvs();
+                } else cvResult(fr);
             });
         }).start();
     }

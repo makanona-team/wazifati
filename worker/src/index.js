@@ -3,9 +3,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys, findTitle, isLabelTitle, sigCands, sigNorm, strongSignals, badTitle } from './classify.js';
 import { PRIVACY, TERMS } from './pages.js';
-import { analyzeCV, diffProfiles } from './cv.js';
+import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.1.5';
+const VERSION = '4.2';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -16,6 +16,7 @@ const DEFAULT_FLAGS = {
   share_job: true,      // مشاركة الفرص
   guest_mode: true,     // التصفح كضيف
   learn_tab: true,      // قسم التعلّم والمراجع (2.6)
+  bot_assist: true,     // 4.2: «مساعد التقديم» في البوت (اختياري لكل مشترك): أفضل فرص اليوم + طلباتي + التذكيرات
 };
 const GUEST_JOBS = 10;      // الزائر يرى أحدث 10 وظائف
 const GUEST_TENDERS = 2;    // وأحدث مناقصتين
@@ -23,6 +24,14 @@ const SITE = 'https://wazifati.eng-feras8585.workers.dev';
 const RELEASE = SITE + '/download';
 const GH_LATEST = 'https://api.github.com/repos/makanona-team/wazifati/releases/latest';
 const DEV_NAME = 'م. فراس', DEV_PHONE = '0996265003', DEV_WA = '963996265003';
+/** 4.2: دمج «طلباتي»: الأحدث (u) يفوز لكل فرصة؛ onlyBot ← فقط ما سُجّل من البوت (b:1) */
+function appsMerge(base, other, onlyBot) {
+  for (const [k, o] of Object.entries(other || {})) {
+    if (!o || (onlyBot && !o.b)) continue;
+    if (!base[k] || (+o.u || 0) > (+base[k].u || 0)) base[k] = o;
+  }
+  return base;
+}
 function cmpVer(a, b) {
   const x = String(a).split(/\D+/), y = String(b).split(/\D+/);
   for (let i = 0; i < Math.max(x.length, y.length); i++) { const p = +x[i] || 0, q = +y[i] || 0; if (p !== q) return p < q ? -1 : 1; }
@@ -329,6 +338,11 @@ export class Db {
       email TEXT PRIMARY KEY, name TEXT, photo TEXT, role TEXT DEFAULT 'user', status TEXT DEFAULT 'active',
       prefs TEXT, prefs_updated INTEGER DEFAULT 0, created INTEGER, last_seen INTEGER, model TEXT, ver TEXT)`);
     for (const col of ['cv_text TEXT', 'cv_profile TEXT', 'cv_name TEXT', 'cv_updated INTEGER DEFAULT 0', 'last_sync INTEGER']) this.tryRun(`ALTER TABLE accounts ADD COLUMN ${col}`);
+    // 4.2: سيرة ثانية اختيارية + اسم لكل سيرة • «مساعد التقديم» في البوت (اختياري، متوقف افتراضياً) — إضافات فقط
+    for (const col of ['cv2_text TEXT', 'cv2_profile TEXT', 'cv2_name TEXT', 'cv2_updated INTEGER DEFAULT 0', 'cv_label TEXT', 'cv2_label TEXT']) this.tryRun(`ALTER TABLE accounts ADD COLUMN ${col}`);
+    for (const col of ['sl INTEGER DEFAULT 0', 'sl_day TEXT', 'sl_ids TEXT', 'rm_day TEXT', 'rm_done TEXT']) this.tryRun(`ALTER TABLE bot_subs ADD COLUMN ${col}`);
+    this.tryRun(`CREATE INDEX IF NOT EXISTS bot_subs_sl ON bot_subs(sl) WHERE sl=1`);
+    this.run(`CREATE TABLE IF NOT EXISTS bot_apps (tg_id TEXT PRIMARY KEY, apps TEXT, upd INTEGER)`);
     this.run(`CREATE TABLE IF NOT EXISTS skills (id TEXT PRIMARY KEY, ar TEXT, en TEXT, cat TEXT, aliases TEXT, links TEXT, updated INTEGER)`);
     this.run(`CREATE TABLE IF NOT EXISTS link_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, skill TEXT, url TEXT, email TEXT, created INTEGER, UNIQUE(skill, url, email))`);
     this.run(`CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, email TEXT, created INTEGER, dev TEXT)`);
@@ -763,7 +777,12 @@ export class Db {
         if (p === '/fix') return this.fix(me, b);
         if (p === '/cv') return this.saveCV(me, b);
         if (p === '/flag') return this.flag(me, b);
-        if (p === '/cv/delete') { this.run(`UPDATE accounts SET cv_text=NULL, cv_profile=NULL, cv_name=NULL, cv_updated=0 WHERE email=?`, me.email); return json({ ok: true }); }
+        if (p === '/cv/delete') {
+          if (+b.slot === 2) this.run(`UPDATE accounts SET cv2_text=NULL, cv2_profile=NULL, cv2_name=NULL, cv2_updated=0, cv2_label=NULL WHERE email=?`, me.email);
+          else this.run(`UPDATE accounts SET cv_text=NULL, cv_profile=NULL, cv_name=NULL, cv_updated=0 WHERE email=?`, me.email);
+          return json({ ok: true });
+        }
+        if (p === '/cv/label') { this.run(`UPDATE accounts SET ${+b.slot === 2 ? 'cv2_label' : 'cv_label'}=? WHERE email=?`, String(b.label || '').trim().slice(0, 30) || null, me.email); return json({ ok: true }); }
         if (p === '/account/delete') return this.deleteAccount(me, b);
         if (p === '/link/report') return this.reportLink(me, b);
         if (p === '/tg/link/start') return await this.tgLinkStart(url, me);
@@ -1325,7 +1344,7 @@ export class Db {
         for (const sp of String(r.specs || '').split(',').filter(x => x && x !== 'other')) sps[sp] = (sps[sp] || 0) + r.n;
       }
       const tl = o => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 6);
-      text = `📨 التقديم — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n🖱 ضغطات «قدّم»: ${this.evSum('apply_click', days)}${meth ? '\n' + meth : ''}\n✔ سجّلوا في «طلباتي» أنهم قدّموا: ${this.evSum('applied', days)}\n📎 إيميلات أُرفقت بها السيرة تلقائياً: ${this.evSum('cv_attach', days)}\n📨 إعلانات حُوِّلت للبوت: ${this.evSum('fwd', days)} (${this.evBy('fwd', days).map(x => ({ found: 'موجود عندنا', new: 'جديد', notjob: 'ليس إعلاناً', learn: 'تعليمي', expired: 'منتهٍ', blocked: 'محجوب', short: 'قصير', limit: 'تجاوز الحد' }[x.v] || x.v) + ' ' + x.n).join(' • ') || '—'})\n🤝 من المستخدمين: ${this.evSum('fwd_by', days)} جديد • نُشر منها ${this.evSum('fwd_pub', days)} • المساهمون ${this.evBy('fwd_by', days).length}\n♻️ أُعيد نشره بعد حذف: ${this.evSum('restored', days)}\n🖼 مشاركة الفرص كصورة: ${this.evSum('job_img', days)} • فتحوا الفرصة من الصورة: ${(this.one(`SELECT SUM(n) n FROM ev WHERE k='job_view' AND v='img' AND day>?`, this.dayDm(days)) || {}).n || 0}\n\n` +
+      text = `📨 التقديم — ${days === 1 ? 'اليوم' : 'آخر ' + days + ' يوماً'}\n\n🖱 ضغطات «قدّم»: ${this.evSum('apply_click', days)}${meth ? '\n' + meth : ''}\n✔ سجّلوا في «طلباتي» أنهم قدّموا: ${this.evSum('applied', days)}\n📎 إيميلات أُرفقت بها السيرة تلقائياً: ${this.evSum('cv_attach', days)}\n⭐ مساعد التقديم (البوت): مفعّل لدى ${(this.one(`SELECT COUNT(*) n FROM bot_subs WHERE sl=1 AND active=1`) || {}).n || 0} • قوائم أُرسلت ${this.evSum('sl_sent', days)} • «قدّمت» ${this.evSum('bot_applied', days)} • «احفظ» ${this.evSum('bot_saved', days)} • تذكيرات ${this.evSum('bot_remind', days)}\n📄 سيرة ثانية مرفوعة: ${(this.one(`SELECT COUNT(*) n FROM accounts WHERE cv2_profile IS NOT NULL AND cv2_profile<>''`) || {}).n || 0} حساباً • رفع سِيَر: ${this.evSum('cv_up', days)}\n📨 إعلانات حُوِّلت للبوت: ${this.evSum('fwd', days)} (${this.evBy('fwd', days).map(x => ({ found: 'موجود عندنا', new: 'جديد', notjob: 'ليس إعلاناً', learn: 'تعليمي', expired: 'منتهٍ', blocked: 'محجوب', short: 'قصير', limit: 'تجاوز الحد' }[x.v] || x.v) + ' ' + x.n).join(' • ') || '—'})\n🤝 من المستخدمين: ${this.evSum('fwd_by', days)} جديد • نُشر منها ${this.evSum('fwd_pub', days)} • المساهمون ${this.evBy('fwd_by', days).length}\n♻️ أُعيد نشره بعد حذف: ${this.evSum('restored', days)}\n🖼 مشاركة الفرص كصورة: ${this.evSum('job_img', days)} • فتحوا الفرصة من الصورة: ${(this.one(`SELECT SUM(n) n FROM ev WHERE k='job_view' AND v='img' AND day>?`, this.dayDm(days)) || {}).n || 0}\n\n` +
         (tops.length ? 'الأكثر تقديماً:\n' + tops.map((r, i) => `${i + 1}. ${this.unNorm('', r.title).slice(0, 50)}${r.org ? ' — ' + String(r.org).slice(0, 25) : ''} — ${r.n} ضغطة${r.vw ? ` من ${r.vw} مشاهدة (${Math.round(100 * r.n / r.vw)}%)` : ''}`).join('\n') : 'لا يوجد تقديم مسجّل بعد.') +
         (tl(orgs).length ? '\n\n🏢 الجهات الأكثر طلباً:\n' + tl(orgs).map(([o, n]) => `• ${o} — ${n}`).join('\n') : '') +
         (tl(sps).length ? '\n\n🏷 الاختصاصات:\n' + tl(sps).map(([sp, n]) => `• ${LABELS.specs[sp] || sp} — ${n}`).join('\n') : '');
@@ -1599,8 +1618,8 @@ export class Db {
     return this.botShow(chat, mid, text, kb);
   }
 
-  async botShow(chat, mid, text, kb) {
-    const body = { chat_id: chat, text: String(text).slice(0, 4000), disable_web_page_preview: true, reply_markup: { inline_keyboard: kb } };
+  async botShow(chat, mid, text, kb, mode) {
+    const body = { chat_id: chat, text: String(text).slice(0, 4000), disable_web_page_preview: true, reply_markup: { inline_keyboard: kb }, ...(mode ? { parse_mode: mode } : {}) };
     if (mid) { const r = await this.tgApi('editMessageText', { ...body, message_id: mid }); if (r.ok || /not modified/.test(r.description || '')) return r; }
     return this.tgApi('sendMessage', body);
   }
@@ -1623,18 +1642,25 @@ export class Db {
   meJson(a) {
     return {
       email: a.email, name: a.name || '', photo: a.photo || '', role: a.role, prefs: a.prefs ? JSON.parse(a.prefs) : null, updated: a.prefs_updated || 0,
-      cv: a.cv_profile ? { profile: JSON.parse(a.cv_profile), name: a.cv_name || '', updated: a.cv_updated || 0 } : null,
+      cv: a.cv_profile ? { profile: JSON.parse(a.cv_profile), name: a.cv_name || '', updated: a.cv_updated || 0, label: a.cv_label || '' } : null,
+      cv2: a.cv2_profile ? { profile: JSON.parse(a.cv2_profile), name: a.cv2_name || '', updated: a.cv2_updated || 0, label: a.cv2_label || '' } : null,   // 4.2 (النسخ الأقدم تتجاهله)
     };
   }
 
   getMe(me, sp) {
     if (sp.get('ver')) this.run(`UPDATE accounts SET ver=?, model=? WHERE email=?`, sp.get('ver'), sp.get('model') || '', me.email);
-    return json(this.meJson(me));
+    const out = this.meJson(me);
+    // 4.2: علامات الحذف من البوت (s:del) لا تفهمها النسخ قبل 4.1 فلا تُرسل لها
+    if (out.prefs && out.prefs.apps && (!sp.get('ver') || cmpVer(sp.get('ver'), '4.1') < 0)) for (const [k, o] of Object.entries(out.prefs.apps)) if (o && o.s === 'del') delete out.prefs.apps[k];
+    return json(out);
   }
 
   saveMe(me, b) {
     const t = Date.now();
-    this.run(`UPDATE accounts SET prefs=?, prefs_updated=? WHERE email=?`, JSON.stringify(b.prefs || {}).slice(0, 200000), t, me.email);
+    const prefs = b.prefs || {};
+    // 4.2: طلبات سجّلها المستخدم من البوت (b:1) لا يمحوها رفع إعدادات من هاتف لم يزامنها بعد (الأحدث يفوز لكل فرصة)
+    if (me.prefs && me.prefs.includes('"b":1')) { try { prefs.apps = appsMerge(prefs.apps || {}, JSON.parse(me.prefs).apps || {}, true); } catch (_) { /* */ } }
+    this.run(`UPDATE accounts SET prefs=?, prefs_updated=? WHERE email=?`, JSON.stringify(prefs).slice(0, 200000), t, me.email);
     return json({ ok: true, updated: t });
   }
 
@@ -1643,10 +1669,18 @@ export class Db {
     const text = String(b.text || '').replace(/\u0000/g, '').trim();
     if (text.replace(/\s+/g, '').length < 150) throw new HttpErr(400, 'لم أستطع قراءة نص كافٍ من الملف. إن كان PDF ممسوحاً كصورة، ارفع نسخة Word أو PDF نصية.');
     const profile = analyzeCV(text);
-    const old = me.cv_profile ? JSON.parse(me.cv_profile) : null;
     const t = Date.now();
-    this.run(`UPDATE accounts SET cv_text=?, cv_profile=?, cv_name=?, cv_updated=? WHERE email=?`, text.slice(0, 60000), JSON.stringify(profile), String(b.name || '').slice(0, 120), t, me.email);
-    return json({ profile, diff: diffProfiles(old, profile), updated: t, name: String(b.name || '') });
+    const label = b.label != null ? String(b.label).trim().slice(0, 30) : null;
+    if (+b.slot === 2) {   // 4.2: السيرة الثانية (اختيارية)
+      const old = me.cv2_profile ? JSON.parse(me.cv2_profile) : null;
+      this.run(`UPDATE accounts SET cv2_text=?, cv2_profile=?, cv2_name=?, cv2_updated=?, cv2_label=COALESCE(?, cv2_label) WHERE email=?`, text.slice(0, 60000), JSON.stringify(profile), String(b.name || '').slice(0, 120), t, label || null, me.email);
+      this.evAdd('cv_up', '2');
+      return json({ profile, diff: diffProfiles(old, profile), updated: t, name: String(b.name || ''), slot: 2, label: label || me.cv2_label || '' });
+    }
+    const old = me.cv_profile ? JSON.parse(me.cv_profile) : null;
+    this.run(`UPDATE accounts SET cv_text=?, cv_profile=?, cv_name=?, cv_updated=?, cv_label=COALESCE(?, cv_label) WHERE email=?`, text.slice(0, 60000), JSON.stringify(profile), String(b.name || '').slice(0, 120), t, label || null, me.email);
+    this.evAdd('cv_up', '1');
+    return json({ profile, diff: diffProfiles(old, profile), updated: t, name: String(b.name || ''), label: label || me.cv_label || '' });
   }
 
   // ===== الوظائف =====
@@ -3307,8 +3341,9 @@ export class Db {
     try { this.srcAutoZero(); } catch (_) { /* */ }
     try { await this.libIndexes(); } catch (_) { /* */ }
     out.daily = this.subDaily();
+    try { out.sl = this.slDaily(); } catch (_) { /* */ }
     try { out.resumed = await this.subAutoResume(); } catch (_) { /* */ }
-    if (out.daily) { try { await this.ctx.storage.setAlarm(Date.now() + 5e3); } catch (_) { /* */ } }
+    if (out.daily || out.sl) { try { await this.ctx.storage.setAlarm(Date.now() + 5e3); } catch (_) { /* */ } }
     if (!cfg.on) return json({ ...out, off: true });
     try { out.edits = await this.chanEdits(cfg, origin); } catch (_) { /* */ }
     const dm = new Date(Date.now() + 3 * 3600e3), day = dm.toISOString().slice(0, 10), h = dm.getUTCHours();
@@ -4881,6 +4916,7 @@ export class Db {
     if (step === 'set') return { text: '🎯 اهتماماتي\n\n' + this.subSummary(s), kb: [
       [{ text: '🎓 الاختصاص والمحافظة', callback_data: 'u:edsp' }],
       [{ text: '🔔 طريقة وصول الفرص', callback_data: 'u:edmd' }],
+      ...(this.assistOn() ? [[{ text: (s.sl ? '✅ ' : '') + '⭐ مساعد التقديم (أفضل فرص اليوم وتذكيرات)', callback_data: 'u:as' }]] : []),
       [s.active ? { text: '⏸ إيقاف الإشعارات', callback_data: 'u:stopask' } : { text: '▶ تشغيل الإشعارات', callback_data: 'u:resume' }],
       [{ text: '⬅ رجوع', callback_data: 'u:back' }]] };
     if (step === 'stopask') return { text: 'قبل أن توقف الإشعارات، ربما يناسبك أحد هذه 👇', kb: [
@@ -4889,12 +4925,14 @@ export class Db {
       [{ text: '⏸ أوقف أسبوعاً فقط', callback_data: 'u:wk' }],
       [{ text: '⛔ إيقاف كامل', callback_data: 'u:stop' }],
       [{ text: '⬅ رجوع', callback_data: 'u:edit' }]] };
+    if (step === 'assist') return this.assistScreen(s);
     if (step === 'mode') return { text: '3️⃣ متى تصلك الفرص؟', kb: [[{ text: '⚡ فوراً — كل فرصة لحظة نشرها', callback_data: 'u:md:instant' }], [{ text: '🌙 ملخص واحد يومياً مساءً', callback_data: 'u:md:daily' }], [{ text: '➡ رجوع', callback_data: 'u:next1' }]] };
     // done / status
     const chan = this.chanCfg().chat.replace(/^@/, '');
     return {
       text: (s.active ? '✅ اشتراكك فعّال — ستصلك فرص اختصاصك هنا:\n\n' : `⏸ اشتراكك متوقف${s.pause_until > Date.now() ? ' حتى ' + new Date(+s.pause_until + 3 * 3600e3).toISOString().slice(5, 10).split('-').reverse().join('-') + ' ثم يعود تلقائياً' : ''}.\n\n`) + this.subSummary(s) + '\n\n⚠️ لا تدفع أي مبلغ مقابل وظيفة، وبلّغنا عن أي إعلان مشبوه.',
       kb: [[{ text: '📋 فرصي — كل الفرص المناسبة لي', callback_data: 'u:ls:0' }],
+        ...(s.sl && this.assistOn() ? [[{ text: '⭐ أفضل فرص اليوم', callback_data: 'u:slnow' }, { text: '🗂 طلباتي', callback_data: 'u:my:0' }]] : []),
         [{ text: '🎯 اهتماماتي', callback_data: 'u:edit' }, ...(s.active ? [] : [{ text: '▶ تشغيل', callback_data: 'u:resume' }])],
         [{ text: '📚 مكتبة اختصاصك (ملفات ودورات مجانية)', callback_data: 'u:lib:0' }],
         [{ text: '📲 تطبيق وظيفتي (تتبّع طلباتك، سيرتك، تذكيرات)', callback_data: 'u:apk' }],
@@ -4922,8 +4960,49 @@ export class Db {
     let s = this.subGet(id);
     if (!s) { this.run(`INSERT INTO bot_subs(tg_id,name,uname,specs,govs,tenders,mode,src,created,upd,active) VALUES(?,?,?,'','',0,'instant','direct',?,?,0)`, id, q.from.first_name || '', q.from.username || '', Date.now(), Date.now()); this.evAdd('bot_new', 'direct'); s = this.subGet(id); }
     const tog = (csv, k) => { const a = String(csv || '').split(',').filter(x => x && x !== 'all'); const i = a.indexOf(k); if (i >= 0) a.splice(i, 1); else a.push(k); return a.join(','); };
-    const [, act, arg] = d.split(':');
+    const [, act, arg, arg2] = d.split(':');
     let step = 'done';
+    // 4.2: «⭐ مساعد التقديم» (اختياري)
+    const AS = ['as', 'aon', 'aoff', 'slnow', 'ap', 'ac', 'sv', 'my', 'it', 'st'];
+    if (AS.includes(act)) {
+      const ans = t => this.tgApi('answerCallbackQuery', { callback_query_id: q.id, ...(t ? { text: t } : {}) });
+      if (!this.assistOn()) { await ans('هذه الميزة متوقفة مؤقتاً'); return; }
+      if (act === 'as') { await ans(); const v = this.assistScreen(s); return this.botShow(chat, mid, v.text, v.kb); }
+      if (act === 'aon' || act === 'aoff') {
+        const on = act === 'aon' ? 1 : 0;
+        this.run(`UPDATE bot_subs SET sl=? WHERE tg_id=?`, on, id);
+        this.evAdd('sl_toggle', on ? 'on' : 'off');
+        await ans(on ? '✅ فُعّل — تصلك أفضل فرصك كل صباح' : '⏸ أُوقف المساعد');
+        const v = this.assistScreen(this.subGet(id));
+        await this.botShow(chat, mid, v.text, v.kb);
+        if (on) await this.slSend(this.subGet(id), chat);
+        return;
+      }
+      if (act === 'slnow') { await ans(); this.evAdd('sl_now'); return this.slSend(s, chat); }
+      if (act === 'ap') return this.apAsk(q, s, +arg);
+      if (act === 'ac') {
+        const c = this.cvsOf(this.tgAcct(id)).find(x => x.slot === +arg2);
+        this.appSet(id, +arg, 'applied', c ? c.label : '');
+        await ans('📋 أُضيفت إلى «طلباتي»');
+        return this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: `✅ سُجّلت في «طلباتي»${c ? ' — بسيرة «' + c.label + '»' : ''}. أذكّرك بعد 7 أيام إن لم يصلك رد.`, reply_markup: { inline_keyboard: [[{ text: '🗂 طلباتي', callback_data: 'u:my:0' }]] } });
+      }
+      if (act === 'sv') {
+        const o = this.appsGet(id).apps[String(+arg)];
+        if (this.appLive(o)) { await ans('موجودة في «طلباتي»'); return; }
+        this.appSet(id, +arg, 'later');
+        await ans('🔖 حُفظت في «طلباتي» — أذكّرك قبل انتهاء موعدها');
+        return;
+      }
+      if (act === 'my') { await ans(); return this.myList(s, +arg || 0, chat, mid); }
+      if (act === 'it') { await ans(); return this.myItem(s, String(+arg), chat, mid); }
+      if (act === 'st') {
+        const M = { a: 'applied', c: 'contact', i: 'interview', k: 'accepted', r: 'rejected', n: 'noreply', d: 'del' };
+        if (!M[arg2]) { await ans(); return; }
+        this.appSet(id, +arg, M[arg2]);
+        await ans(arg2 === 'd' ? '🗑 حُذفت' : '✔ حُدّثت الحالة');
+        return this.myList(s, 0, chat, mid);
+      }
+    }
     if (act === 'sp') { this.run(`UPDATE bot_subs SET specs=? WHERE tg_id=?`, arg === 'all' ? (s.specs === 'all' ? '' : 'all') : tog(s.specs, arg), id); step = 'specs'; }
     else if (act === 'tn') { this.run(`UPDATE bot_subs SET tenders=? WHERE tg_id=?`, s.tenders ? 0 : 1, id); step = 'specs'; }
     else if (act === 'gv') { this.run(`UPDATE bot_subs SET govs=? WHERE tg_id=?`, arg === 'all' ? (s.govs === 'all' ? '' : 'all') : tog(s.govs, arg), id); step = 'govs'; }
@@ -4981,6 +5060,221 @@ export class Db {
     if (act !== 'md') await this.tgApi('answerCallbackQuery', { callback_query_id: q.id });
     const v = this.subScreen(this.subGet(id), step);
     return this.botShow(chat, mid, v.text, v.kb);
+  }
+
+
+  // ===== 4.2: «⭐ مساعد التقديم» في البوت — اختياري لكل مشترك (متوقف افتراضياً): أفضل فرص اليوم، طلباتي، التذكيرات =====
+  assistOn() { return this.flagsObj().bot_assist !== false; }
+  /** الحساب المربوط بمشترك البوت (ربط من التطبيق أو دخول تيليغرام) */
+  tgAcct(tgId) {
+    const l = this.one(`SELECT email FROM tg_links WHERE tg_id=?`, String(tgId));
+    for (const e of [l && l.email, `tg${tgId}@telegram.user`].filter(Boolean)) {
+      const a = this.one(`SELECT email, prefs, cv_profile, cv2_profile, cv_label, cv2_label FROM accounts WHERE email=? AND status='active'`, e);
+      if (a) return a;
+    }
+    return null;
+  }
+  cvsOf(a) {
+    const out = [];
+    if (!a) return out;
+    for (const [slot, pr, lb, def] of [[1, a.cv_profile, a.cv_label, 'السيرة الأولى'], [2, a.cv2_profile, a.cv2_label, 'السيرة الثانية']]) {
+      if (!pr) continue;
+      try { out.push({ slot, label: lb || (a.cv_profile && a.cv2_profile ? def : 'سيرتك'), p: cvPrep(JSON.parse(pr)) }); } catch (_) { /* */ }
+    }
+    return out;
+  }
+  bestCv(cvs, j, govs) {
+    let best = null;
+    for (const c of cvs) { const pct = cvScore(c.p, j, govs); if (!best || pct > best.pct) best = { pct, slot: c.slot, label: c.label }; }
+    return best;
+  }
+  /** «طلباتي» للمشترك: في حسابه إن كان مربوطاً وله إعدادات (تظهر في التطبيق أيضاً)، وإلا في جدول البوت */
+  appsGet(tgId, acct) {
+    const a = acct === undefined ? this.tgAcct(tgId) : acct;
+    if (a && a.prefs) { let pr = {}; try { pr = JSON.parse(a.prefs) || {}; } catch (_) { /* */ } return { acct: a.email, prefs: pr, apps: pr.apps || {} }; }
+    let apps = {}; try { apps = JSON.parse((this.one(`SELECT apps FROM bot_apps WHERE tg_id=?`, String(tgId)) || {}).apps || '{}'); } catch (_) { /* */ }
+    return { apps };
+  }
+  appsPut(tgId, st) {
+    if (st.acct) {
+      const cur = this.one(`SELECT prefs FROM accounts WHERE email=?`, st.acct);   // أحدث نسخة (قد يكون الهاتف رفع شيئاً للتو)
+      let pr = {}; try { pr = JSON.parse((cur && cur.prefs) || '{}') || {}; } catch (_) { /* */ }
+      pr.apps = appsMerge(pr.apps || {}, st.apps, false);
+      this.run(`UPDATE accounts SET prefs=?, prefs_updated=? WHERE email=?`, JSON.stringify(pr).slice(0, 200000), Date.now(), st.acct);
+    } else this.run(`INSERT OR REPLACE INTO bot_apps(tg_id,apps,upd) VALUES(?,?,?)`, String(tgId), JSON.stringify(st.apps).slice(0, 100000), Date.now());
+  }
+  appLive(o) { return o && o.s && o.s !== 'del'; }
+  applyHow(j) {
+    const N = { mail: '📧 إيميل', link: '🔗 رابط', form: '📋 نموذج', wa: '💬 واتساب', call: '📞 اتصال' };
+    const ks = [...new Set(this.jobButtons(j).map(b => b.k))].map(k => N[k]).filter(Boolean);
+    return ks.length ? ks.slice(0, 2).join(' أو ') : 'التفاصيل في الإعلان';
+  }
+  dlShort(d) { return d ? d.slice(5).split('-').reverse().join('-') : ''; }
+
+  /** أفضل 5 فرص (من آخر 48 ساعة) ضمن اهتمامات المشترك فقط، مرتبة بالتطابق مع سيرته إن وُجدت */
+  slCands() {
+    if (!this._slc || Date.now() - this._slc.at > 10 * 60e3) this._slc = { at: Date.now(), rows: this.q(`SELECT j.id, j.title, j.org, j.text, j.specs, j.govs, j.flags, j.kind, j.untitled, j.deadline, j.apply FROM chan_posted p JOIN jobs j ON j.id=p.job_id
+      WHERE p.skip=0 AND p.at>? AND j.hidden=0 AND COALESCE(j.kind,'')<>'tender' ORDER BY p.at DESC LIMIT 400`, Date.now() - 2 * DAY) };
+    return this._slc.rows;
+  }
+  slBuild(s) {
+    const acct = this.tgAcct(s.tg_id), cvs = this.cvsOf(acct), st = this.appsGet(s.tg_id, acct);
+    const seen = new Set(String(s.sl_ids || '').split(',').filter(Boolean).map(Number));
+    const nope = new Set(this.q(`SELECT DISTINCT job_id FROM spec_votes WHERE uid=? AND at>?`, String(s.tg_id), Date.now() - 8 * DAY).map(x => x.job_id));
+    const today = this.dayDm(), govs = s.govs === 'all' ? [] : String(s.govs || '').split(',');
+    const items = [];
+    for (const j of this.slCands()) {
+      if (seen.has(j.id) || nope.has(j.id) || this.appLive(st.apps[j.id]) || (j.deadline && j.deadline < today)) continue;
+      const sc = this.subScore(s, j);
+      if (!sc) continue;   // اهتمامات المشترك شرط صارم
+      const b = this.bestCv(cvs, j, govs);
+      items.push({ j, sc, b });
+    }
+    items.sort((x, y) => (cvs.length ? (y.b.pct - x.b.pct) : 0) || y.sc - x.sc || y.j.id - x.j.id);
+    return { items: items.slice(0, 5), cvs };
+  }
+  async slSend(s, chat) {
+    const { items, cvs } = this.slBuild(s);
+    if (!items.length) return chat ? this.tgApi('sendMessage', { chat_id: chat, text: '🔎 لا فرص جديدة ضمن اهتماماتك خلال آخر يومين لم تصلك بعد. ستصلك القائمة القادمة صباحاً.', reply_markup: { inline_keyboard: [[{ text: '📋 فرصي (آخر 7 أيام)', callback_data: 'u:ls:0' }]] } }) : { ok: true, empty: true };
+    const { esc } = this.chanFmt();
+    const gv = v => String(v || '').split(',').filter(k => k && k !== 'unknown').map(k => LABELS.govs[k]).filter(Boolean).slice(0, 2).join('، ');
+    const lines = items.map((x, i) => {
+      const j = x.j, title = this.cleanText(this.unNorm(j.text, j.title)).slice(0, 90), org = j.org ? this.cleanText(this.unNorm(j.text, j.org)).slice(0, 40) : '';
+      const meta = [org && '🏢 ' + esc(org), gv(j.govs) && '📍 ' + esc(gv(j.govs))].filter(Boolean).join(' • ');
+      const cvl = x.b ? `🎯 مطابقة ${x.b.pct}%${cvs.length > 1 ? ' • 📄 أرسل: ' + esc(x.b.label) : ''}` : '';
+      return [`<b>${i + 1}. ${esc(title)}</b>`, meta, cvl, `${j.deadline ? '⏳ آخر موعد ' + this.dlShort(j.deadline) + ' • ' : ''}✉️ التقديم: ${this.applyHow(j)}`, `<a href="${SITE}/j/${j.id}?c=sl">📄 التفاصيل والتقديم</a>`].filter(Boolean).join('\n');
+    });
+    const text = `⭐ <b>أفضل فرصك اليوم (${items.length})</b>\n<i>من اهتماماتك${cvs.length ? '، مرتبة حسب تطابقها مع ' + (cvs.length > 1 ? 'سيرتيك' : 'سيرتك') : ''}</i>\n\n${lines.join('\n\n')}\n\n⚠️ لا تدفع أي مبلغ مقابل وظيفة.`;
+    const kb = items.map((x, i) => [{ text: `✅ قدّمت على ${i + 1}`, callback_data: 'u:ap:' + x.j.id }, { text: `🔖 احفظ ${i + 1}`, callback_data: 'u:sv:' + x.j.id }]);
+    kb.push([{ text: '🗂 طلباتي', callback_data: 'u:my:0' }, { text: '⚙️ مساعد التقديم', callback_data: 'u:as' }]);
+    const r = await this.tgApi('sendMessage', { chat_id: chat || s.tg_id, text: text.slice(0, 4090), parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: kb } });
+    if (r && r.ok) {
+      const ids = [...items.map(x => x.j.id), ...String(s.sl_ids || '').split(',').filter(Boolean)].slice(0, 150);
+      this.run(`UPDATE bot_subs SET sl_ids=? WHERE tg_id=?`, ids.join(','), s.tg_id);
+      this.evAdd('sl_sent'); this.evAdd('sl_items', cvs.length ? 'cv' + cvs.length : 'nocv', items.length);
+      if (cvs.length > 1) for (const x of items) this.evAdd('cv_best', String(x.b.slot));
+    }
+    return r;
+  }
+  /** تذكيرات ما سُجّل من البوت فقط (ما سُجّل في التطبيق يذكّر به التطبيق): متابعة بعد 7 أيام، وموعد المحفوظة قبل يومين */
+  rmBuild(s) {
+    const st = this.appsGet(s.tg_id), done = new Set(String(s.rm_done || '').split(',').filter(Boolean)), now = Date.now(), out = [];
+    const today = this.dayDm();
+    for (const [k, o] of Object.entries(st.apps)) {
+      if (!o || !o.b) continue;
+      if (o.s === 'applied' && o.at && now - o.at > 7 * DAY && !done.has('f' + k)) { out.push({ t: 'f', k, o }); done.add('f' + k); }
+      if (o.s === 'later' && o.dl && o.dl >= today && !done.has('d' + k)) {
+        const d = Math.round((Date.parse(o.dl) - Date.parse(today)) / DAY);
+        if (d >= 0 && d <= 2) { out.push({ t: 'd', k, o, d }); done.add('d' + k); }
+      }
+    }
+    if (out.length) this.run(`UPDATE bot_subs SET rm_done=? WHERE tg_id=?`, [...done].slice(-300).join(','), s.tg_id);
+    return out;
+  }
+  async rmSend(s) {
+    const due = this.rmBuild(s);
+    if (!due.length) return { ok: true, empty: true };
+    const { esc } = this.chanFmt();
+    const nm = o => `«${esc(String(o.t || '').slice(0, 70))}»${o.o ? ' — ' + esc(String(o.o).slice(0, 40)) : ''}`;
+    const f = due.filter(x => x.t === 'f'), d = due.filter(x => x.t === 'd');
+    const parts = [];
+    if (d.length) parts.push('⏰ <b>مواعيد تقترب ولم تقدّم بعد</b>\n' + d.map(x => `• ${nm(x.o)}\n   ${x.d === 0 ? 'اليوم آخر موعد' : x.d === 1 ? 'ينتهي غداً' : 'ينتهي بعد يومين'} • <a href="${SITE}/j/${x.k}?c=rm">التفاصيل والتقديم</a>`).join('\n'));
+    if (f.length) parts.push('📬 <b>هل وصلك رد؟</b> قدّمت قبل أسبوع على:\n' + f.map(x => `• ${nm(x.o)}${x.o.cv ? ' (📄 ' + esc(x.o.cv) + ')' : ''}`).join('\n') + '\nإن لم يصلك رد، تابع معهم برسالة قصيرة، وحدّث الحالة من «طلباتي».');
+    const kb = [...d.slice(0, 5).map(x => [{ text: `✅ قدّمت: ${String(x.o.t || '').slice(0, 25)}`, callback_data: 'u:ap:' + x.k }]), [{ text: '🗂 طلباتي — حدّث الحالة', callback_data: 'u:my:0' }]];
+    const r = await this.tgApi('sendMessage', { chat_id: s.tg_id, text: parts.join('\n\n').slice(0, 4000), parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: kb } });
+    if (r && r.ok) { this.evAdd('bot_remind', 'f', f.length); this.evAdd('bot_remind', 'd', d.length); }
+    return r;
+  }
+  /** 9 صباحاً بتوقيت دمشق: طابور «أفضل فرص اليوم» والتذكيرات للمشتركين الذين فعّلوا المساعد فقط */
+  slDaily() {
+    if (!this.assistOn()) return 0;
+    const dm = new Date(Date.now() + 3 * 3600e3), day = dm.toISOString().slice(0, 10);
+    if (dm.getUTCHours() < 9) return 0;
+    const rows = this.q(`SELECT tg_id, sl_day, rm_day FROM bot_subs WHERE sl=1 AND active=1 AND blocked=0 AND (COALESCE(sl_day,'')<>? OR COALESCE(rm_day,'')<>?) LIMIT 300`, day, day);
+    for (const r of rows) {
+      if ((r.sl_day || '') !== day) this.run(`INSERT OR IGNORE INTO bot_q(tg_id,job_id,at) VALUES(?,-1,?)`, r.tg_id, Date.now());
+      if ((r.rm_day || '') !== day) this.run(`INSERT OR IGNORE INTO bot_q(tg_id,job_id,at) VALUES(?,-2,?)`, r.tg_id, Date.now());
+      this.run(`UPDATE bot_subs SET sl_day=?, rm_day=? WHERE tg_id=?`, day, day, r.tg_id);
+    }
+    return rows.length;
+  }
+  /** تسجيل فرصة في «طلباتي» من البوت */
+  appSet(tgId, jobId, status, cvLabel) {
+    const st = this.appsGet(tgId), k = String(jobId), now = Date.now();
+    const j = this.one(`SELECT id, title, org, text, deadline FROM jobs WHERE id=?`, +jobId);
+    let o = st.apps[k];
+    if (status === 'del') { if (!o) return null; o = { ...o, s: 'del', u: now, b: 1 }; st.apps[k] = o; this.appsPut(tgId, st); return o; }
+    if (!o || o.s === 'del') o = { c: now };
+    if (j) { o.t = this.cleanText(this.unNorm(j.text, j.title)).slice(0, 120); o.o = j.org ? this.cleanText(this.unNorm(j.text, j.org)).slice(0, 60) : ''; o.dl = j.deadline || ''; }
+    const was = o.s || '';
+    o.s = status; o.u = now; o.b = 1; o.m = o.m || '🤖 من البوت';
+    if (status !== 'later' && !o.at) o.at = now;
+    if (cvLabel) o.cv = cvLabel;
+    st.apps[k] = o;
+    this.appsPut(tgId, st);
+    if (status === 'applied' && was !== 'applied') this.evAdd('bot_applied');
+    if (status === 'later' && !was) this.evAdd('bot_saved');
+    return o;
+  }
+  /** شاشة «🗂 طلباتي» في البوت */
+  async myList(s, page, chat, mid) {
+    const st = this.appsGet(s.tg_id);
+    const all = Object.entries(st.apps).filter(([, o]) => this.appLive(o)).sort((a, b) => (+b[1].u || 0) - (+a[1].u || 0));
+    const per = 8, pages = Math.max(1, Math.ceil(all.length / per));
+    page = Math.min(Math.max(0, page), pages - 1);
+    const L = { applied: '📤 قدّمت', later: '🔖 محفوظة — لم أقدّم بعد', opened: '👆 فتحت التقديم', contact: '📞 تواصلوا معي', interview: '🗓 مقابلة', accepted: '✅ قُبلت', rejected: '❌ رُفضت', noreply: '🔕 لا رد' };
+    const { esc } = this.chanFmt();
+    const d = t => t ? new Date(+t + 3 * 3600e3).toISOString().slice(5, 10).split('-').reverse().join('-') : '';
+    const pg = all.slice(page * per, page * per + per);
+    const text = !all.length ? '🗂 <b>طلباتي</b>\n\nلا شيء بعد. اضغط «✅ قدّمت» أو «🔖 احفظ» تحت أي فرصة تصلك، فتظهر هنا مع التاريخ والسيرة، وأذكّرك بالمتابعة بعد أسبوع وقبل انتهاء المواعيد.'
+      : `🗂 <b>طلباتي (${all.length})</b>${st.acct ? ' — تظهر في التطبيق أيضاً' : ''}\n\n` + pg.map(([k, o], i) => `<b>${page * per + i + 1}. ${esc(String(o.t || 'فرصة').slice(0, 70))}</b>${o.o ? '\n🏢 ' + esc(String(o.o).slice(0, 40)) : ''}\n${L[o.s] || o.s}${o.at && o.s !== 'later' ? ' • 📅 ' + d(o.at) : ''}${o.cv ? ' • 📄 ' + esc(o.cv) : ''}${o.dl ? ' • ⏳ ' + this.dlShort(o.dl) : ''}`).join('\n\n');
+    const kb = [];
+    for (let i = 0; i < pg.length; i += 4) kb.push(pg.slice(i, i + 4).map(([k], m) => ({ text: `✏️ ${page * per + i + m + 1}`, callback_data: 'u:it:' + k })));
+    const nav = [];
+    if (page > 0) nav.push({ text: '➡ السابق', callback_data: 'u:my:' + (page - 1) });
+    if (page < pages - 1) nav.push({ text: 'التالي ⬅', callback_data: 'u:my:' + (page + 1) });
+    if (nav.length) kb.push(nav);
+    kb.push([{ text: '⭐ أفضل فرص اليوم', callback_data: 'u:slnow' }, { text: '⬅ رجوع', callback_data: 'u:back' }]);
+    this.evAdd('bot_my');
+    return mid ? this.botShow(chat, mid, text, kb, 'HTML') : this.tgApi('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: kb } });
+  }
+  async myItem(s, k, chat, mid) {
+    const o = this.appsGet(s.tg_id).apps[k];
+    if (!this.appLive(o)) return this.myList(s, 0, chat, mid);
+    const { esc } = this.chanFmt();
+    const text = `✏️ <b>${esc(String(o.t || 'فرصة').slice(0, 90))}</b>${o.o ? '\n🏢 ' + esc(o.o) : ''}${o.cv ? '\n📄 السيرة المرسلة: ' + esc(o.cv) : ''}\n\nاختر الحالة الجديدة:`;
+    const B = (t, c) => ({ text: t, callback_data: `u:st:${k}:${c}` });
+    const kb = [[B('📤 قدّمت', 'a'), B('📞 تواصلوا معي', 'c')], [B('🗓 مقابلة', 'i'), B('✅ قُبلت', 'k')], [B('❌ رُفضت', 'r'), B('🔕 لا رد', 'n')],
+      [{ text: '📄 التفاصيل', url: `${SITE}/j/${k}?c=my` }, B('🗑 حذف', 'd')], [{ text: '⬅ طلباتي', callback_data: 'u:my:0' }]];
+    return this.botShow(chat, mid, text, kb, 'HTML');
+  }
+  assistScreen(s) {
+    const cvs = this.cvsOf(this.tgAcct(s.tg_id));
+    const text = '⭐ مساعد التقديم ' + (s.sl ? '— مفعّل ✅' : '— متوقف') + '\n\n' +
+      '• كل صباح: أفضل 3 إلى 5 فرص جديدة من اهتماماتك، مع نسبة المطابقة، وأي سيرة ترسل، والموعد، وطريقة التقديم.\n' +
+      '• زرّا «✅ قدّمت» و«🔖 احفظ» على الفرص، وسجل «🗂 طلباتي» بالتاريخ والسيرة.\n' +
+      '• تذكير بعد 7 أيام من التقديم للمتابعة، وقبل انتهاء موعد الفرص المحفوظة.\n\n' +
+      '📄 السيرة: ' + (cvs.length ? cvs.map(c => c.label).join(' و') + ' (من حسابك في التطبيق)'
+        : 'لا توجد سيرة مربوطة. ارفع سيرتك (أو سيرتين) في تطبيق وظيفتي من «المزيد» ← «سيرتي الذاتية»، ثم اضغط هناك «ربط حسابي ببوت تيليغرام». حتى ذلك تُرتَّب الفرص حسب اهتماماتك فقط.');
+    return { text, kb: [[s.sl ? { text: '⏸ إيقاف المساعد', callback_data: 'u:aoff' } : { text: '✅ تفعيل المساعد', callback_data: 'u:aon' }],
+      ...(s.sl ? [[{ text: '⭐ أفضل فرص اليوم الآن', callback_data: 'u:slnow' }, { text: '🗂 طلباتي', callback_data: 'u:my:0' }]] : []),
+      [{ text: '⬅ رجوع', callback_data: 'u:edit' }]] };
+  }
+  /** «✅ قدّمت»: بسيرتين نسأل أيهما أُرسلت (الأنسب أولاً) */
+  async apAsk(q, s, jobId) {
+    const ans = t => this.tgApi('answerCallbackQuery', { callback_query_id: q.id, ...(t ? { text: t } : {}) });
+    const acct = this.tgAcct(s.tg_id), cvs = this.cvsOf(acct);
+    const j = this.one(`SELECT id, title, org, text, specs, govs FROM jobs WHERE id=?`, jobId);
+    if (!j) return ans('الفرصة لم تعد موجودة');
+    if (cvs.length > 1) {
+      const govs = s.govs === 'all' ? [] : String(s.govs || '').split(',');
+      const sc = cvs.map(c => ({ ...c, pct: cvScore(c.p, j, govs) })).sort((a, b) => b.pct - a.pct);
+      await ans();
+      return this.tgApi('sendMessage', { chat_id: q.message.chat.id, text: `📄 بأي سيرة قدّمت على «${this.cleanText(this.unNorm(j.text, j.title)).slice(0, 80)}»؟`,
+        reply_markup: { inline_keyboard: [sc.map((c, i) => ({ text: `${i === 0 ? '⭐ ' : ''}${c.label} (${c.pct}%)`, callback_data: `u:ac:${jobId}:${c.slot}` }))] } });
+    }
+    this.appSet(s.tg_id, jobId, 'applied', cvs[0] ? cvs[0].label : '');
+    return ans('📋 أُضيفت إلى «طلباتي» — أذكّرك بعد 7 أيام إن لم يصلك رد');
   }
 
   /** هل الفرصة تناسب المشترك؟ */
@@ -5100,6 +5394,7 @@ export class Db {
   subKb(j, s) {
     const rows = [[{ text: '📄 التفاصيل كاملة وطريقة التقديم', url: `${SITE}/j/${j.id}?c=bot` }]];
     if (s && j.kind !== 'tender' && s.specs && s.specs !== 'all') rows.push([{ text: '❌ لا تناسب اختصاصي', callback_data: 'u:nf:' + j.id }]);
+    if (s && s.sl && j.kind !== 'tender' && this.assistOn()) rows.push([{ text: '✅ قدّمت', callback_data: 'u:ap:' + j.id }, { text: '🔖 احفظ', callback_data: 'u:sv:' + j.id }]);   // 4.2: لمن فعّل المساعد فقط
     return { inline_keyboard: rows };
   }
 
@@ -5130,7 +5425,10 @@ export class Db {
       const s = this.subGet(x.tg_id);
       if (!s || !s.active || s.blocked) { this.run(`DELETE FROM bot_q WHERE tg_id=?`, x.tg_id); continue; }
       let res;
-      if (x.job_id === 0) {   // الملخص اليومي
+      if (x.job_id === -1 || x.job_id === -2) {   // 4.2: أفضل فرص اليوم / تذكيرات — لمن فعّل المساعد فقط
+        if (!s.sl || !this.assistOn()) res = 'ok';
+        else { const r = x.job_id === -1 ? await this.slSend(s) : await this.rmSend(s); res = r && r.empty ? 'ok' : this.subAfterSend(s, r || {}); }
+      } else if (x.job_id === 0) {   // الملخص اليومي
         if (!dayJobs) dayJobs = this.q(`SELECT j.* FROM chan_posted p JOIN jobs j ON j.id=p.job_id WHERE p.skip=0 AND p.at>? AND j.hidden=0 ORDER BY p.at`, Date.now() - DAY);   // مرة واحدة لكل الدفعة
         const js = dayJobs.filter(j => this.subMatch(s, j)).slice(0, 15);
         if (js.length) {
