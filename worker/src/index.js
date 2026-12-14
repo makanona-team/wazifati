@@ -1,11 +1,11 @@
 // خادم «وظيفتي» على Cloudflare Workers + Durable Object (قاعدة SQLite مجانية).
 // الدخول بحساب Google فقط. أدوار: admin / user.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys, findTitle, isLabelTitle, sigCands, sigNorm, strongSignals, badTitle } from './classify.js';
+import { titleSpecs, bodySpecs, classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm, moderate, formalOrg, cleanPromo, crossKeys, findTitle, isLabelTitle, sigCands, sigNorm, strongSignals, badTitle } from './classify.js';
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.2.1';
+const VERSION = '4.2.2';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -284,6 +284,7 @@ export class Db {
       'section TEXT', 'sec TEXT', 'gmsg INTEGER', 'gtopic TEXT', 'nolib INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE learn ADD COLUMN ${col}`);
     // 4.0: أقسام بوتات المكتبات ومواضيع مجموعة المكتبة
     this.run(`CREATE TABLE IF NOT EXISTS lib_secs (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, title TEXT, bot TEXT, n INTEGER DEFAULT 0, map TEXT, auto TEXT, asked INTEGER DEFAULT 0, created INTEGER)`);
+    for (const col of ['man INTEGER DEFAULT 0', 'kbh INTEGER DEFAULT 0', 'kord INTEGER DEFAULT 0']) this.tryRun(`ALTER TABLE lib_secs ADD COLUMN ${col}`);   // 4.2.2: أقسام يدوية للمكتبة
     this.run(`CREATE TABLE IF NOT EXISTS lib_topics (key TEXT PRIMARY KEY, title TEXT, thread INTEGER, chat TEXT, idx_msg INTEGER, n INTEGER DEFAULT 0, dirty INTEGER DEFAULT 1, created INTEGER)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS chan_review_st ON chan_review(state, at)`);
     this.tryRun(`CREATE INDEX IF NOT EXISTS chan_posted_msg ON chan_posted(msg_id)`);   // 4.0.5: تحديث المشاهدات كان يمسح الجدول لكل منشور
@@ -1023,6 +1024,39 @@ export class Db {
       if (rw) return;
       const mkw = this.one(`SELECT v FROM meta WHERE k=?`, 'mk_wait_' + m.chat.id);
       if (mkw && Date.now() - +mkw.v < 15 * 60e3) { this.run(`DELETE FROM meta WHERE k=?`, 'mk_wait_' + m.chat.id); return this.modKwEdit(m.chat.id, text); }
+      const lcw = this.one(`SELECT v FROM meta WHERE k=?`, 'lc_wait_' + m.chat.id);   // 4.2.2: اسم قسم جديد
+      if (lcw) {
+        let w = null; try { w = JSON.parse(lcw.v); } catch (_) { /* */ }
+        this.run(`DELETE FROM meta WHERE k=?`, 'lc_wait_' + m.chat.id);
+        if (w && Date.now() - w.at < 15 * 60e3) {
+          const name = text.replace(/\s+/g, ' ').trim();
+          if (name.length < 2 || name.length > 40) return send('❌ الاسم لازم يكون بين 2 و40 حرفاً. اضغط «➕ قسم جديد» مرة ثانية.');
+          const sim = this.secSimilar(name);
+          if (w.f && sim) {
+            this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lc_name_' + m.chat.id, JSON.stringify({ f: w.f, name, at: Date.now() }));
+            const use = sim.t === 'p' ? `lu:m:${w.f}:${sim.id}` : `lu:s:${w.f}:${sim.id}`;
+            return send(`🔎 في قسم مشابه: «${sim.title}»\nبدك تستعمله بدل ما تنشئ «${name}»؟`, { reply_markup: { inline_keyboard: [[{ text: `✅ استعمل «${String(sim.title).slice(0, 24)}»`, callback_data: use }], [{ text: `➕ لا، أنشئ «${name.slice(0, 24)}»`, callback_data: `lu:mk:${w.f}` }]] } });
+          }
+          if (!w.f && sim && sim.t === 'c' && this.secNorm(sim.title) === this.secNorm(name)) return send(`ℹ️ القسم «${sim.title}» موجود أصلاً.`);
+          const sid = this.manSecAdd(name);
+          if (w.f) { const t = this.manSecPut(w.f, sid); return send(`✅ انعمل القسم «📁 ${name}» وصار الملف فيه.\nمن هلق بيطلع القسم بأزرار كل الملفات.${t ? '' : ''}`); }
+          return send(`✅ انعمل القسم «📁 ${name}». بيطلع بأزرار تصنيف الملفات.`, { reply_markup: { inline_keyboard: [[{ text: '🗂 أقسامي', callback_data: 'lk' }]] } });
+        }
+      }
+      const lkr = this.one(`SELECT v FROM meta WHERE k=?`, 'lk_ren_' + m.chat.id);   // 4.2.2: إعادة تسمية قسم يدوي
+      if (lkr) {
+        let w = null; try { w = JSON.parse(lkr.v); } catch (_) { /* */ }
+        this.run(`DELETE FROM meta WHERE k=?`, 'lk_ren_' + m.chat.id);
+        const sc = w && Date.now() - w.at < 15 * 60e3 ? this.one(`SELECT key, title FROM lib_secs WHERE id=? AND man=1`, w.id) : null;
+        if (sc) {
+          const name = text.replace(/\s+/g, ' ').trim().slice(0, 40);
+          if (name.length < 2) return send('❌ الاسم قصير.');
+          this.run(`UPDATE lib_secs SET title=? WHERE id=?`, name, w.id);
+          const g = this.libGroup(), tp = this.one(`SELECT thread FROM lib_topics WHERE key=? AND chat=?`, 'S:' + sc.key, g);
+          if (tp && tp.thread) { await this.tgApi('editForumTopic', { chat_id: '@' + g, message_thread_id: tp.thread, name: ('📁 ' + name).slice(0, 128) }); this.run(`UPDATE lib_topics SET title=?, dirty=1 WHERE key=? AND chat=?`, ('📁 ' + name).slice(0, 128), 'S:' + sc.key, g); }
+          return send(`✅ صار اسم القسم «${name}».`, { reply_markup: { inline_keyboard: [[{ text: '🗂 أقسامي', callback_data: 'lk' }]] } });
+        }
+      }
       const sfw = this.one(`SELECT v FROM meta WHERE k=?`, 'sf_wait_' + m.chat.id);
       if (sfw && Date.now() - +sfw.v < 15 * 60e3 && ad) {
         this.run(`DELETE FROM meta WHERE k=?`, 'sf_wait_' + m.chat.id);
@@ -1471,7 +1505,7 @@ export class Db {
       text = `📚 مكتبة الملفات\n\nالمجموع: ${st.total}\n✅ مجانية: ${st.free} (في القناة القديمة @${cfg.lib}: ${st.pub})\n👥 في مجموعة المكتبة @${this.libGroup()}: ${(this.one(`SELECT COUNT(*) n FROM learn WHERE gmsg>0`) || {}).n || 0} • 📂 بلا تصنيف ${this.miscCount()}\n⚠️ محمية: ${st.prot}\n❔ غير معروفة: ${st.unk}\n🗄 في أرشيفك الخاص: ${st.arch}\n🤖 نسخة عند البوت: ${st.bot}\n\nمن أين جاءت:\n🎓 قنوات التعلّم: ${st.chan} (أسبوع: +${this.evSum('lib_chan', 7)})\n🔎 البحث عن الملفات: ${st.srch} (أسبوع: +${this.evSum('lib_srch_new', 7)} من ${this.evSum('lib_srch_q', 7)} بحث)${(() => { const q = this.libQueue(); return q.length ? `\n⏳ بحث بانتظار الجولة: ${q.map(x => '«' + x.q + '»').join('، ')}` : ''; })()}${rs ? `\n\n♻️ استعادة جارية إلى @${rs.to}` : ''}\n\nالمجانية فقط تُنشر في المكتبة العامة. المحمية وغير المعروفة في أرشيفك فقط.`;
       kb = [[{ text: `❔ غير معروفة (${st.unk})`, callback_data: 'lq:unk:0' }, { text: `⚠️ محمية (${st.prot})`, callback_data: 'lq:prot:0' }], [{ text: `✅ مجانية (${st.free})`, callback_data: 'lq:free:0' }],
         [{ text: '👥 مجموعة المكتبة', callback_data: 'lg' }, { text: `📁 أقسام المكتبة${this.secPending() ? ' (' + this.secPending() + ')' : ''}`, callback_data: 'ls' }],
-        [{ text: `📂 ملفات بلا تصنيف (${this.miscCount()})`, callback_data: 'lu' }],
+        [{ text: `📂 ملفات بلا تصنيف (${this.miscCount()})`, callback_data: 'lu' }, { text: `🗂 أقسامي (${this.manSecs(true).length})`, callback_data: 'lk' }],
         [{ text: `🧾 قرار الحقوق حسب المصدر (${st.unk})`, callback_data: 'lv' }],
         [{ text: '🔎 ابحث عن ملفات', callback_data: 'lsq' }], [{ text: '♻️ استعادة المكتبة إلى قناة/مجموعة جديدة', callback_data: 'lr' }], [{ text: '🔄 تحديث', callback_data: 'lb' }], back];
     } else if (k === 'ls') {   // 4.0: أقسام بوتات المكتبات ← اختصاص / مستقل / إخفاء
@@ -1501,10 +1535,77 @@ export class Db {
       text = `📁 أقسام بوتات المكتبات — ${tot} قسماً\n⏳ بلا ربط: ${pend} (تُنشر كأقسام مستقلة حتى تربطها)\n🔗 مربوطة باختصاص: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE COALESCE(map,auto) NOT IN ('own','hide')`)} (منها تلقائي ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map IS NULL AND auto IS NOT NULL`)})\n📁 مستقلة: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map='own'`)} • 🗑 مخفية: ${n(`SELECT COUNT(*) n FROM lib_secs WHERE map='hide'`)}${arg === 'm' ? '\n\n✅ حُفظ — تنتقل ملفاته لموضوعها مع الجولة القادمة.' : ''}\n\nاضغط القسم لتغيير ربطه:`;
       const nav = []; if (page > 0) nav.push({ text: '➡ السابق', callback_data: `ls:p:${page - 1}` }); if (rows.length > 10) nav.push({ text: 'التالي ⬅', callback_data: `ls:p:${page + 1}` });
       kb = [...rows.slice(0, 10).map(r => [{ text: `${r.map || r.auto ? '🔗' : '⏳'} ${String(r.title).slice(0, 26)} (${r.n}) ← ${this.secMapLabel(r.map || r.auto || 'own').slice(0, 18)}`, callback_data: 'ls:e:' + r.id }]), ...(nav.length ? [nav] : []), [{ text: '📚 المكتبة', callback_data: 'lb' }]];
+    } else if (k === 'lk') {   // 4.2.2: إدارة الأقسام اليدوية
+      const parts = v.split(':'), id = +parts[2];
+      const sc = id ? this.one(`SELECT * FROM lib_secs WHERE id=? AND man=1`, id) : null;
+      if (arg === 'new') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lc_wait_' + chat, JSON.stringify({ f: 0, at: Date.now() })); return this.botShow(chat, mid, '✍️ اكتب اسم القسم الجديد (حتى 40 حرفاً).', [[{ text: '🗂 أقسامي', callback_data: 'lk' }]]); }
+      if (sc && arg === 'h') this.run(`UPDATE lib_secs SET kbh=? WHERE id=?`, sc.kbh ? 0 : 1, id);
+      if (sc && arg === 'u') this.run(`UPDATE lib_secs SET kord=(SELECT COALESCE(MAX(kord),0)+1 FROM lib_secs WHERE man=1) WHERE id=?`, id);
+      if (sc && arg === 'r') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lk_ren_' + chat, JSON.stringify({ id, at: Date.now() })); return this.botShow(chat, mid, `✍️ اكتب الاسم الجديد لقسم «${sc.title}».`, [[{ text: '⬅ رجوع', callback_data: 'lk:e:' + id }]]); }
+      if (sc && arg === 'g') {   // اختيار القسم الذي يُدمج فيه
+        const a = [...this.manSecs(true).filter(x => x.id !== id).map(x => ({ text: '📁 ' + String(x.title).slice(0, 22), callback_data: `lk:gx:${id}:c${x.id}` })), ...SPECS.map(sp => ({ text: String(LABELS.specs[sp.id] || sp.id).split(/\s+و|،/)[0].slice(0, 22), callback_data: `lk:gx:${id}:p${sp.id}` }))];
+        const rows = []; for (let i = 0; i < a.length; i += 2) rows.push(a.slice(i, i + 2));
+        return this.botShow(chat, mid, `🔀 دمج «${sc.title}» (${sc.n} ملف)\nاختر القسم اللي بتنتقل له ملفاته. بعد الدمج بينحذف «${sc.title}».`, [...rows, [{ text: '⬅ رجوع', callback_data: 'lk:e:' + id }]]);
+      }
+      if (sc && arg === 'gx') {
+        const to = String(parts[3] || ''); let lbl = '';
+        if (to[0] === 'c') {
+          const t = this.one(`SELECT id, key, title FROM lib_secs WHERE id=? AND man=1`, +to.slice(1));
+          if (t) { const c = (this.one(`SELECT COUNT(*) n FROM learn WHERE sec=?`, sc.key) || {}).n || 0; this.run(`UPDATE learn SET sec=? WHERE sec=?`, t.key, sc.key); this.run(`UPDATE lib_secs SET n=n+? WHERE id=?`, c, t.id); lbl = '📁 ' + t.title; }
+        } else if (to[0] === 'p' && SPECS.some(sp => sp.id === to.slice(1))) {
+          this.run(`UPDATE learn SET sec=NULL, specs=? WHERE sec=?`, ',' + to.slice(1) + ',', sc.key); lbl = String(LABELS.specs[to.slice(1)] || to.slice(1));
+        }
+        if (lbl) {
+          this.run(`DELETE FROM lib_secs WHERE id=?`, id);
+          this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_regroup','1')`);
+          this.evAdd('lib_sec_merge');
+          return this.botShow(chat, mid, `✅ دُمج «${sc.title}» في «${lbl}». الملفات تنتقل لموضوعها بالمجموعة مع الجولة القادمة.`, [[{ text: '🗂 أقسامي', callback_data: 'lk' }]]);
+        }
+      }
+      const cur = id ? this.one(`SELECT * FROM lib_secs WHERE id=? AND man=1`, id) : null;
+      if (cur && ['e', 'h', 'u'].includes(arg)) {
+        const ex = this.q(`SELECT title FROM learn WHERE sec=? ORDER BY id DESC LIMIT 4`, cur.key).map(x => '• ' + String(x.title).slice(0, 50)).join('\n');
+        text = `📁 ${cur.title}\n📄 ${cur.n} ملف • ${cur.kbh ? '🙈 مخفي من أزرار التصنيف (ملفاته باقية)' : '👁 ظاهر بأزرار التصنيف'}\n\nأمثلة:\n${ex || '—'}`;
+        kb = [[{ text: '✏️ إعادة تسمية', callback_data: 'lk:r:' + id }, { text: '🔀 دمج في قسم آخر', callback_data: 'lk:g:' + id }],
+          [{ text: cur.kbh ? '👁 إظهار بالأزرار' : '🙈 إخفاء من الأزرار', callback_data: 'lk:h:' + id }, { text: '⬆️ لأول الأزرار', callback_data: 'lk:u:' + id }],
+          [{ text: '🗂 أقسامي', callback_data: 'lk' }]];
+      } else {
+        const rows = this.manSecs(true);
+        text = `🗂 الأقسام اليدوية — ${rows.length}\nأقسام أضفتها بإيدك لتصنيف ملفات المكتبة. كل قسم بيصير موضوعاً بمجموعة المكتبة.\n(الاختصاصات الأساسية الـ${SPECS.length} ثابتة لأنها مستعملة بالتطبيق والفلاتر)`;
+        kb = [...rows.slice(0, 40).map(r => [{ text: `${r.kbh ? '🙈' : '📁'} ${String(r.title).slice(0, 30)} (${r.n})`, callback_data: 'lk:e:' + r.id }]), [{ text: '➕ قسم جديد', callback_data: 'lk:new' }], [{ text: '📚 المكتبة', callback_data: 'lb' }]];
+      }
     } else if (k === 'lu') {   // 4.0: ملفات «متفرقات» بلا قسم ولا اختصاص
       const parts = v.split(':');
+      if (arg === 'more') {   // 4.2.2: كل الأقسام
+        const id = +parts[2], r = this.one(`SELECT title FROM learn WHERE id=?`, id);
+        await this.tgApi('editMessageReplyMarkup', { chat_id: chat, message_id: mid, reply_markup: { inline_keyboard: this.libKb(id, r ? r.title : '', true) } });
+        return;
+      }
+      if (arg === 'new') {   // 4.2.2: قسم جديد ← ننتظر الاسم
+        const id = +parts[2], r = this.one(`SELECT title FROM learn WHERE id=?`, id);
+        this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lc_wait_' + chat, JSON.stringify({ f: id, at: Date.now() }));
+        await this.tgApi('sendMessage', { chat_id: chat, text: `✍️ اكتب اسم القسم الجديد للملف:
+«${String(r ? r.title : '').slice(0, 120)}»
+
+(حتى 40 حرفاً، مثلاً: موارد بشرية)` });
+        return;
+      }
+      if (arg === 's' || arg === 'mk') {   // 4.2.2: ضع الملف في قسم يدوي (موجود أو جديد بعد تأكيد التشابه)
+        const id = +parts[2];
+        let secId = +parts[3];
+        if (arg === 'mk') {
+          let w = null; try { w = JSON.parse((this.one(`SELECT v FROM meta WHERE k=?`, 'lc_name_' + chat) || {}).v || 'null'); } catch (_) { /* */ }
+          this.run(`DELETE FROM meta WHERE k=?`, 'lc_name_' + chat);
+          if (!w || w.f !== id || !w.name) return this.tgApi('sendMessage', { chat_id: chat, text: '⌛ انتهت العملية، اضغط «➕ قسم جديد» مرة ثانية.' });
+          secId = this.manSecAdd(w.name);
+        }
+        const t = this.manSecPut(id, secId);
+        await this.tgApi('editMessageText', { chat_id: chat, message_id: mid, text: String(this.one(`SELECT title FROM learn WHERE id=?`, id)?.title || '').slice(0, 200) + '\n\n' + (t ? `✅ صار في «📁 ${t}» — يُنقل لموضوعه بالمجموعة مع الجولة القادمة` : '❌ القسم غير موجود') });
+        return;
+      }
       if (arg === 'm' || arg === 'h') {
         const id = +parts[2];
+        if (arg === 'm') this.libUseAdd('p:' + parts[3]);
         if (arg === 'h') this.run(`UPDATE learn SET nolib=1 WHERE id=?`, id);
         else this.run(`UPDATE learn SET specs=? WHERE id=?`, ',' + parts[3] + ',', id);
         this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_regroup','1')`);
@@ -1515,9 +1616,7 @@ export class Db {
       const rows = this.q(`SELECT id, title, provider, link FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND sec IS NULL AND (specs IS NULL OR specs IN ('', ',', ',other,')) ORDER BY id DESC LIMIT 6`);
       await this.botShow(chat, mid, `📂 ملفات بلا تصنيف: ${this.miscCount()}\nتُنشر في موضوع «📂 متفرقات» حتى تصنّفها. اختر اختصاص كل ملف أو أخفه.\n(تُعرض 6 في كل مرة)`, [[{ text: '🔄 التالية', callback_data: 'lu' }, { text: '📚 المكتبة', callback_data: 'lb' }]]);
       for (const r of rows) {
-        const a = SPECS.map(sp => ({ text: String(LABELS.specs[sp.id] || sp.id).split(/\s+و|،/)[0].slice(0, 18), callback_data: `lu:m:${r.id}:${sp.id}` }));
-        const ik = []; for (let i = 0; i < a.length; i += 3) ik.push(a.slice(i, i + 3));
-        ik.push([{ text: '🗑 إخفاء', callback_data: 'lu:h:' + r.id }]);
+        const ik = this.libKb(r.id, r.title);
         await this.tgApi('sendMessage', { chat_id: chat, text: `📘 ${String(r.title).slice(0, 200)}\n📡 ${r.provider || ''}\n${r.link || ''}`, disable_web_page_preview: true, reply_markup: { inline_keyboard: ik } });
       }
       return;
@@ -4204,6 +4303,61 @@ export class Db {
     if (!n) return;
     this.run(`UPDATE lib_secs SET asked=1 WHERE map IS NULL AND auto IS NULL AND asked=0 AND n>=3`);
     return this.notifyAdmins(`📁 ${n} قسماً جديداً من بوتات المكتبات يحتاج ربطاً باختصاص (أو يبقى قسماً مستقلاً).\nافتح: 🛠 لوحة التحكم ← 📚 المكتبة ← 📁 أقسام المكتبة`);
+  }
+  /* ======================= 4.2.2: أقسام المكتبة اليدوية ======================= */
+  /** الأقسام التي أضافها الأدمن بيده (all = مع المخفية من الأزرار) */
+  manSecs(all) { return this.q(`SELECT id, key, title, n, kbh, kord FROM lib_secs WHERE man=1 ${all ? '' : 'AND kbh=0'} AND COALESCE(map,'own')<>'hide' ORDER BY kord DESC, n DESC, id`); }
+  libUse() { try { return JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_use'`) || {}).v || '{}') || {}; } catch (_) { return {}; } }
+  libUseAdd(k) { const u = this.libUse(); u[k] = (u[k] || 0) + 1; this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_use',?)`, JSON.stringify(u)); }
+  /** تطبيع اسم قسم للمقارنة: بلا «ال» وبلا «و» العطف وبلا رموز */
+  secNorm(t) { return norm(String(t || '')).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).map(w => w.replace(/^و(?=\S{3,})/, '').replace(/^ال(?=\S{3,})/, '')).filter(w => w.length > 1).join(' '); }
+  /** أقرب قسم موجود لاسم جديد (اختصاص أساسي أو قسم يدوي) ← null إن لم يوجد قريب */
+  secSimilar(name) {
+    const a = this.secNorm(name); if (!a) return null;
+    const at = new Set(a.split(' '));
+    const cand = [...SPECS.map(sp => ({ t: 'p', id: sp.id, title: String(LABELS.specs[sp.id] || sp.id) })), ...this.manSecs(true).map(x => ({ t: 'c', id: x.id, title: x.title }))];
+    let best = null, bs = 0;
+    for (const c of cand) {
+      const b = this.secNorm(c.title); if (!b) continue;
+      const bt = b.split(' ');
+      let v = a === b ? 1 : 0;
+      if (!v) { const hit = bt.filter(w => at.has(w)).length; v = hit ? hit / Math.min(at.size, bt.length) : 0; }
+      if (v > bs) { bs = v; best = c; }
+    }
+    return bs >= 0.99 || (bs >= 0.6 && at.size <= 3) ? best : null;
+  }
+  /** ينشئ قسماً يدوياً ويعيد رقمه */
+  manSecAdd(name) {
+    const key = 'man_' + Date.now().toString(36);
+    this.run(`INSERT INTO lib_secs(key,title,bot,n,map,man,created) VALUES(?,?,?,0,'own',1,?)`, key, String(name).slice(0, 40), '✍️ يدوي', Date.now());
+    this.evAdd('lib_sec_new');
+    return (this.one(`SELECT id FROM lib_secs WHERE key=?`, key) || {}).id;
+  }
+  /** يضع ملفاً في قسم يدوي */
+  manSecPut(fileId, secId) {
+    const sc = this.one(`SELECT key, title FROM lib_secs WHERE id=? AND man=1`, secId); if (!sc) return null;
+    this.run(`UPDATE learn SET sec=? WHERE id=?`, sc.key, fileId);
+    this.run(`UPDATE lib_secs SET n=n+1 WHERE id=?`, secId);
+    this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_regroup','1')`);
+    this.libUseAdd('c:' + secId); this.evAdd('misc_fix');
+    return sc.title;
+  }
+  /** أزرار تصنيف ملف: الاختصاصات + الأقسام اليدوية، المقترح ⭐ أولاً، وبعد 18 زراً «⋯ المزيد» */
+  libKb(id, title, all) {
+    const tn = norm(String(title || ''));
+    const sug = new Set(titleSpecs(tn)); if (!sug.size) bodySpecs(tn).forEach(x => sug.add(x));
+    const mans = this.manSecs(false), use = this.libUse(), tt = new Set(this.secNorm(title).split(' ').filter(w => w.length > 2));
+    const opts = [
+      ...SPECS.map((sp, i) => ({ cb: `lu:m:${id}:${sp.id}`, t: String(LABELS.specs[sp.id] || sp.id).split(/\s+و|،/)[0].slice(0, 18), s: sug.has(sp.id), u: use['p:' + sp.id] || 0, i })),
+      ...mans.map((x, i) => ({ cb: `lu:s:${id}:${x.id}`, t: '📁 ' + String(x.title).slice(0, 16), s: this.secNorm(x.title).split(' ').some(w => w.length > 2 && tt.has(w)), u: (use['c:' + x.id] || 0) + x.kord * 1e6, i: 100 + i }))];
+    const MAX = 18, many = opts.length > MAX;
+    opts.sort((a, b) => (b.s - a.s) || (many ? (b.u - a.u) : 0) || (a.i - b.i));
+    const show = many && !all ? opts.slice(0, MAX - 1) : opts;
+    const a = show.map(o => ({ text: (o.s ? '⭐ ' : '') + o.t, callback_data: o.cb }));
+    if (many && !all) a.push({ text: `⋯ المزيد (${opts.length - show.length})`, callback_data: `lu:more:${id}` });
+    const ik = []; for (let i = 0; i < a.length; i += 3) ik.push(a.slice(i, i + 3));
+    ik.push([{ text: '➕ قسم جديد', callback_data: `lu:new:${id}` }, { text: '🗑 إخفاء', callback_data: 'lu:h:' + id }]);
+    return ik;
   }
   secPending() { return (this.one(`SELECT COUNT(*) n FROM lib_secs WHERE map IS NULL AND auto IS NULL`) || {}).n || 0; }
   miscCount() { return (this.one(`SELECT COUNT(*) n FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND sec IS NULL AND (specs IS NULL OR specs IN ('', ',', ',other,'))`) || {}).n || 0; }
