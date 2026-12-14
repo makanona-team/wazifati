@@ -5,7 +5,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 
-export const VERSION = "1.1";
+export const VERSION = "2.0";
 
 // بصمة مفتاح رابط Healthchecks وبصمة مفتاح صفحة الإدارة (المفاتيح نفسها ليست هنا)
 // مفتاح Healthchecks مشتق من مفتاح الإدارة، لذلك تعرضه صفحة الإدارة فقط
@@ -97,12 +97,13 @@ export function pick(list, last, ok = () => true) {
   return idx[Math.floor(Math.random() * idx.length)];
 }
 
-export function buildMessage(kind, now, downAt, lastIdx = {}) {
+// at = الوقت الذي يظهر في الرسالة (للانقطاع: لحظة بدء الانقطاع الفعلية)
+export function buildMessage(kind, now, downAt, lastIdx = {}, at = now) {
   const hasDur = kind === "up" && downAt && now > downAt;
   const list = kind === "down" ? DOWN : UP;
   const i = pick(list, lastIdx[kind], (t) => hasDur || !t.includes("{المدة}"));
   const f = pick(FOOTER, lastIdx.footer);
-  let body = list[i].replaceAll("{الوقت}", fmtTime(now));
+  let body = list[i].replaceAll("{الوقت}", fmtTime(at));
   if (hasDur) body = body.replaceAll("{المدة}", fmtDuration(now - downAt));
   return { text: `${body}\n\n${FOOTER[f]}`, idx: i, footer: f };
 }
@@ -120,21 +121,72 @@ function esc(s) {
 }
 
 const MODES = { group: "المجموعة", me: "رقمي فقط (تجربة)", off: "متوقف" };
+const HOUR = 3600000, DAY = 86400000, WEEK = 7 * DAY;
+
+// تقرير أسبوعي من سجل الانقطاعات
+export function weekStats(hist, sentT, from, to) {
+  const h = hist.filter((x) => x.b >= from && x.b < to);
+  const ms = h.map((x) => x.b - x.a);
+  const total = ms.reduce((a, b) => a + b, 0);
+  return {
+    count: h.length,
+    ann: h.filter((x) => x.ann).length,
+    short: h.filter((x) => x.s).length,
+    total,
+    longest: ms.length ? Math.max(...ms) : 0,
+    avg: ms.length ? total / ms.length : 0,
+    sent: sentT.filter((t) => t >= from && t < to).length,
+  };
+}
+
+function cmp(a, b, dur) {
+  if (a === b) return "(مثل الأسبوع الماضي)";
+  const d = Math.abs(a - b);
+  const v = dur ? fmtDuration(d) : String(d);
+  return a > b ? `(⬆️ أكثر بـ ${v})` : `(⬇️ أقل بـ ${v})`;
+}
+
+export function weeklyText(cur, prev, now) {
+  const D = (x) => (x ? fmtDuration(x) : "0");
+  return [
+    "📊 تقرير الأسبوع لشبكة الموسى",
+    `حتى ${fmtDate(now)}`,
+    "",
+    `الانقطاعات: ${cur.count} ${cmp(cur.count, prev.count)}`,
+    `· أُرسلت عنها رسالة: ${cur.ann}`,
+    `· قصيرة لم تُرسل: ${cur.short}`,
+    `مجموع مدة الانقطاع: ${D(cur.total)} ${cmp(cur.total, prev.total, true)}`,
+    `أطول انقطاع: ${D(cur.longest)}`,
+    `متوسط الانقطاع: ${D(cur.avg)}`,
+    `رسائل أرسلها البوت: ${cur.sent}`,
+    "",
+    "🤖 هذا التقرير يصلك أنت فقط.",
+  ].join("\n");
+}
 
 // ───────── المخزن (Durable Object) ─────────
 
 export class Store extends DurableObject {
   async load() {
     const s = (await this.ctx.storage.get("s")) || {};
-    s.cfg ||= { apiUrl: "https://api.green-api.com", id: "", token: "", group: "", me: "", mode: "me" };
-    s.st ||= { down: false, downAt: 0, lastDownEvt: 0, lastUpEvt: 0 };
+    s.cfg ||= {};
+    s.cfg = { apiUrl: "https://api.green-api.com", id: "", token: "", group: "", me: "", mode: "me", delayMin: 4, cap: 4, hc: "", weekly: true, ...s.cfg };
+    s.st ||= {};
+    s.st = { down: false, downAt: 0, lastDownEvt: 0, lastUpEvt: 0, announced: false, capAlertAt: 0, ...s.st };
     s.last ||= {};
-    s.stats ||= { outages: 0, downMs: 0, longestMs: 0, sent: 0, failed: 0, ignored: 0, hooks: 0, since: Date.now() };
+    s.stats ||= {};
+    s.stats = { outages: 0, downMs: 0, longestMs: 0, sent: 0, failed: 0, ignored: 0, hooks: 0, short: 0, capped: 0, since: Date.now(), ...s.stats };
     s.log ||= [];
+    s.hist ||= []; // [{a: بداية, b: نهاية, ann: هل أُعلن}]
+    s.sentT ||= []; // أوقات الرسائل الحقيقية المرسلة (للحد الأقصى والتقرير)
+    s.wa ||= { state: "", at: 0 };
     return s;
   }
   async save(s) {
-    s.log = s.log.slice(0, 30);
+    const now = Date.now();
+    s.log = s.log.slice(0, 40);
+    s.hist = s.hist.filter((x) => x.b > now - 60 * DAY).slice(-500);
+    s.sentT = s.sentT.filter((t) => t > now - 15 * DAY);
     await this.ctx.storage.put("s", s);
   }
 
@@ -159,6 +211,57 @@ export class Store extends DurableObject {
     }
   }
 
+  // نبضة لفحص «بوت الواتساب» في Healthchecks: سليم أو /fail
+  async hcPing(cfg, fail, note = "") {
+    if (!cfg.hc) return;
+    try {
+      await fetch(cfg.hc + (fail ? "/fail" : ""), { method: "POST", body: note.slice(0, 500) });
+    } catch (e) {}
+  }
+
+  // تنبيه لرقمه هو (لا يمر بالحد الأقصى)
+  async alertMe(s, text) {
+    const to = normChat(s.cfg.me);
+    if (!to) return { ok: false };
+    const r = await this.send(s.cfg, to, text);
+    s.log.unshift({ t: Date.now(), k: "alert", to: "me", ok: r.ok, note: "تنبيه لرقمك", text });
+    return r;
+  }
+
+  // الإرسال الحقيقي لحدث انقطاع/عودة مع الحد الأقصى وتنبيه الفشل
+  async deliver(s, kind, now, downAt) {
+    const msg = buildMessage(kind, now, downAt, s.last, kind === "down" ? downAt : now);
+    const mode = s.cfg.mode;
+    if (mode === "off") {
+      s.log.unshift({ t: now, k: kind, to: mode, ok: true, note: "الإرسال متوقف من صفحة الإدارة", text: msg.text });
+      return { ok: true, sent: false };
+    }
+    const lastHour = s.sentT.filter((t) => t > now - HOUR).length;
+    if (s.cfg.cap > 0 && lastHour >= s.cfg.cap) {
+      s.stats.capped++;
+      s.log.unshift({ t: now, k: kind, to: mode, ok: true, note: `أوقفها الحد الأقصى (${s.cfg.cap} رسائل بالساعة)`, text: msg.text });
+      if (now - s.st.capAlertAt > HOUR) {
+        s.st.capAlertAt = now;
+        await this.alertMe(s, `⚠️ تنبيه لك فقط: الخط التركي يقطع ويرجع كثيراً، فأوقفت رسائل المجموعة مؤقتاً لحماية رقمك (أكثر من ${s.cfg.cap} رسائل خلال ساعة).\nيعود الإرسال تلقائياً عندما يهدأ الخط.`);
+      }
+      return { ok: true, sent: false, capped: true };
+    }
+    s.last[kind] = msg.idx;
+    s.last.footer = msg.footer;
+    const to = mode === "group" ? s.cfg.group : normChat(s.cfg.me);
+    const res = await this.send(s.cfg, to, msg.text);
+    s.log.unshift({ t: now, k: kind, to: mode, ok: res.ok, note: res.err || "", text: msg.text });
+    if (res.ok) {
+      s.stats.sent++;
+      s.sentT.push(now);
+      return { ok: true, sent: true };
+    }
+    s.stats.failed++;
+    await this.hcPing(s.cfg, true, `فشل إرسال رسالة ${kind === "down" ? "الانقطاع" : "العودة"}: ${res.err}`);
+    if (mode === "group") await this.alertMe(s, `⚠️ تنبيه لك فقط: فشل إرسال رسالة ${kind === "down" ? "الانقطاع" : "العودة"} للمجموعة.\nالسبب: ${res.err}`);
+    return { ok: false, err: res.err, sent: false };
+  }
+
   // حدث حقيقي من Healthchecks
   async hook(kind) {
     const s = await this.load();
@@ -171,39 +274,98 @@ export class Store extends DurableObject {
       await this.save(s);
       return { ok: true, ignored: true };
     }
-    let downAt = 0;
+    let res = { ok: true };
     if (kind === "down") {
+      if (s.st.down) {
+        s.stats.ignored++;
+        s.log.unshift({ t: now, k: kind, to: "-", ok: true, note: "الخط مسجل منقطعاً أصلاً، تم تجاهله" });
+        await this.save(s);
+        return { ok: true, ignored: true };
+      }
       s.st.down = true;
       s.st.downAt = now;
       s.st.lastDownEvt = now;
+      s.st.announced = false;
       s.stats.outages++;
+      const delay = Math.max(0, Number(s.cfg.delayMin) || 0) * 60000;
+      if (delay) {
+        await this.ctx.storage.setAlarm(now + delay);
+        s.log.unshift({ t: now, k: "down", to: "-", ok: true, note: `بدأ انقطاع. ننتظر ${fmtDuration(delay)}، فإن استمر تُرسل الرسالة` });
+      } else {
+        res = await this.deliver(s, "down", now, now);
+        s.st.announced = !!res.sent;
+      }
     } else {
-      downAt = s.st.down ? s.st.downAt : 0;
+      const downAt = s.st.down ? s.st.downAt : 0;
+      const announced = s.st.announced;
+      s.st.down = false;
+      s.st.lastUpEvt = now;
+      s.st.announced = false;
+      try { await this.ctx.storage.deleteAlarm(); } catch (e) {}
       if (downAt) {
         const d = now - downAt;
         s.stats.downMs += d;
         if (d > s.stats.longestMs) s.stats.longestMs = d;
+        s.hist.push({ a: downAt, b: now, ann: announced, s: !announced && d < (Number(s.cfg.delayMin) || 0) * 60000 });
       }
-      s.st.down = false;
-      s.st.lastUpEvt = now;
+      if (announced) res = await this.deliver(s, "up", now, downAt);
+      else if (downAt) {
+        s.stats.short++;
+        s.log.unshift({ t: now, k: "up", to: "-", ok: true, note: `انقطاع قصير (${fmtDuration(now - downAt)})، لم تُرسل رسالة` });
+      } else s.log.unshift({ t: now, k: "up", to: "-", ok: true, note: "عودة بلا انقطاع مسجل، لم تُرسل رسالة" });
     }
-    const msg = buildMessage(kind, now, downAt, s.last);
-    s.last[kind] = msg.idx;
-    s.last.footer = msg.footer;
-    const mode = s.cfg.mode;
-    let res = { ok: true };
-    let to = "-";
-    if (mode === "off") {
-      res = { ok: true, note: "الإرسال متوقف من صفحة الإدارة" };
-    } else {
-      to = mode === "group" ? s.cfg.group : normChat(s.cfg.me);
-      res = await this.send(s.cfg, to, msg.text);
-      if (res.ok) s.stats.sent++;
-      else s.stats.failed++;
-    }
-    s.log.unshift({ t: now, k: kind, to: mode, ok: res.ok, note: res.err || res.note || "", text: msg.text });
     await this.save(s);
     return res;
+  }
+
+  // انتهاء مهلة الانتظار: الخط ما زال منقطعاً → أرسل رسالة الانقطاع
+  async alarm() {
+    const s = await this.load();
+    await this.announceIfDue(s);
+    await this.save(s);
+  }
+
+  async announceIfDue(s) {
+    const now = Date.now();
+    const delay = Math.max(0, Number(s.cfg.delayMin) || 0) * 60000;
+    if (s.st.down && !s.st.announced && now >= s.st.downAt + delay - 1000) {
+      const r = await this.deliver(s, "down", now, s.st.downAt);
+      s.st.announced = !!r.sent;
+    }
+  }
+
+  // كل ساعة: حالة واتساب في Green-API + نبضة Healthchecks + احتياط لمهلة فائتة
+  async hourly() {
+    const s = await this.load();
+    await this.announceIfDue(s);
+    const c = s.cfg;
+    if (c.id && c.token) {
+      let state = "";
+      try {
+        const r = await fetch(`${c.apiUrl}/waInstance${c.id}/getStateInstance/${c.token}`);
+        state = r.ok ? (await r.json()).stateInstance || "?" : `HTTP ${r.status}`;
+      } catch (e) {
+        state = "تعذر الاتصال";
+      }
+      const prev = s.wa.state;
+      s.wa = { state, at: Date.now() };
+      const good = state === "authorized";
+      await this.hcPing(c, !good, `حالة واتساب: ${state}`);
+      if (!good && prev !== state) s.log.unshift({ t: Date.now(), k: "wa", to: "-", ok: false, note: `واتساب غير متصل بـ Green-API (${state})` });
+      if (good && prev && prev !== "authorized") s.log.unshift({ t: Date.now(), k: "wa", to: "-", ok: true, note: "واتساب عاد متصلاً بـ Green-API" });
+    }
+    await this.save(s);
+  }
+
+  async weekly(force = false) {
+    const s = await this.load();
+    if (!s.cfg.weekly && !force) return { ok: true, skipped: true };
+    const now = Date.now();
+    const text = weeklyText(weekStats(s.hist, s.sentT, now - WEEK, now), weekStats(s.hist, s.sentT, now - 2 * WEEK, now - WEEK), now);
+    const r = await this.alertMe(s, text);
+    s.log[0].note = "التقرير الأسبوعي لرقمك";
+    await this.save(s);
+    return r;
   }
 
   // تجربة من صفحة الإدارة: ترسل دائماً لرقمه فقط ولا تغيّر حالة الخط
@@ -232,6 +394,13 @@ export class Store extends DurableObject {
     if (f.me !== undefined) c.me = f.me.replace(/[^0-9]/g, "");
     if (f.group !== undefined && f.group.trim()) c.group = f.group.trim();
     if (f.mode && MODES[f.mode]) c.mode = f.mode;
+    if (f.delayMin !== undefined && /^\d{1,2}$/.test(f.delayMin.trim())) c.delayMin = Math.min(30, Number(f.delayMin));
+    if (f.cap !== undefined && /^\d{1,2}$/.test(f.cap.trim())) c.cap = Number(f.cap);
+    if (f.hc !== undefined) {
+      const v = f.hc.trim().replace(/\/+$/, "");
+      if (v === "" || /^https:\/\/hc-ping\.com\/[A-Za-z0-9\-_/]+$/.test(v)) c.hc = v;
+    }
+    if (f.weeklySet !== undefined) c.weekly = f.weekly === "1";
     await this.save(s);
   }
 
@@ -246,6 +415,8 @@ export class Store extends DurableObject {
     const s = await this.load();
     s.st.down = false;
     s.st.downAt = 0;
+    s.st.announced = false;
+    try { await this.ctx.storage.deleteAlarm(); } catch (e) {}
     await this.save(s);
   }
 
@@ -280,7 +451,7 @@ function page(s, base, origin, notice, groups, hookKey) {
   const c = s.cfg, st = s.stats;
   const ready = c.id && c.token;
   const logs = s.log
-    .map((l) => `<div class="log"><b>${fmtDate(l.t)}</b> · ${l.k === "down" ? "🔴 انقطاع" : l.k === "up" ? "🟢 عودة" : "⚙️"} · ${esc(l.to === "test" ? "تجربة" : MODES[l.to] || l.to)} · <span class="${l.ok ? "ok" : "bad"}">${l.ok ? "✓" : "✗"}</span> ${esc(l.note || "")}${l.text ? `<div class="msg">${esc(l.text)}</div>` : ""}</div>`)
+    .map((l) => `<div class="log"><b>${fmtDate(l.t)}</b> · ${l.k === "down" ? "🔴 انقطاع" : l.k === "up" ? "🟢 عودة" : l.k === "alert" ? "📩" : l.k === "wa" ? "📶" : "⚙️"} · ${esc(l.to === "test" ? "تجربة" : l.to === "me" ? "لرقمك" : MODES[l.to] || l.to)} · <span class="${l.ok ? "ok" : "bad"}">${l.ok ? "✓" : "✗"}</span> ${esc(l.note || "")}${l.text ? `<div class="msg">${esc(l.text)}</div>` : ""}</div>`)
     .join("") || '<div class="s">لا أحداث بعد</div>';
   const gsel = groups && groups.list
     ? `<label>اختر المجموعة</label><select name="group">${groups.list.map((g) => `<option value="${esc(g.id)}"${g.id === c.group ? " selected" : ""}>${esc(g.name)}</option>`).join("")}</select>`
@@ -290,6 +461,7 @@ function page(s, base, origin, notice, groups, hookKey) {
 ${notice ? `<div class="c ${notice.ok ? "ok" : "bad"}">${esc(notice.text)}</div>` : ""}
 <div class="c"><h2>الحالة</h2>
 <div>الخط التركي الآن: ${s.st.down ? `<b class="bad">🔴 منقطع منذ ${fmtDate(s.st.downAt)} (${fmtDuration(Date.now() - s.st.downAt)})</b>` : '<b class="ok">🟢 يعمل</b>'}</div>
+<div style="margin-top:6px">واتساب في Green-API: ${s.wa.state ? (s.wa.state === "authorized" ? '<b class="ok">متصل</b>' : `<b class="bad">غير متصل (${esc(s.wa.state)})</b>`) + ` <span class="s">آخر فحص ${fmtDate(s.wa.at)}</span>` : '<span class="s">لم يُفحص بعد (يُفحص كل ساعة)</span>'}</div>
 <div style="margin-top:6px">وضع الإرسال: <b>${MODES[c.mode]}</b> ${ready ? "" : '<span class="bad">· بيانات Green-API غير مدخلة</span>'}</div>
 <form method="post" action="${base}/mode" class="mode">
 <button name="mode" value="group" ${c.mode === "group" ? 'class="g" disabled' : ""}>أرسل للمجموعة</button>
@@ -297,13 +469,16 @@ ${notice ? `<div class="c ${notice.ok ? "ok" : "bad"}">${esc(notice.text)}</div>
 <button name="mode" value="off" class="r" ${c.mode === "off" ? "disabled" : ""}>إيقاف الإرسال</button></form></div>
 <div class="c"><h2>📊 إحصائيات (منذ ${fmtDate(st.since)})</h2><div class="grid">
 <div><div class="n">${st.outages}</div><div class="s">انقطاع</div></div>
+<div><div class="n">${st.short}</div><div class="s">انقطاع قصير لم يُرسل (أقل من ${c.delayMin} د)</div></div>
 <div><div class="n">${st.downMs ? fmtDuration(st.downMs) : "0"}</div><div class="s">مجموع مدة الانقطاع</div></div>
 <div><div class="n">${st.longestMs ? fmtDuration(st.longestMs) : "0"}</div><div class="s">أطول انقطاع</div></div>
 <div><div class="n">${st.outages ? fmtDuration(st.downMs / Math.max(1, st.outages - (s.st.down ? 1 : 0))) : "0"}</div><div class="s">متوسط الانقطاع</div></div>
 <div><div class="n">${st.sent}</div><div class="s">رسالة أرسلت</div></div>
 <div><div class="n ${st.failed ? "bad" : ""}">${st.failed}</div><div class="s">فشل إرسال</div></div>
 <div><div class="n">${st.hooks}</div><div class="s">إشعار من Healthchecks</div></div>
-<div><div class="n">${st.ignored}</div><div class="s">مكرر تم تجاهله</div></div></div></div>
+<div><div class="n">${st.ignored}</div><div class="s">مكرر تم تجاهله</div></div>
+<div><div class="n ${st.capped ? "bad" : ""}">${st.capped}</div><div class="s">رسالة أوقفها الحد الأقصى</div></div></div>
+<form method="post" action="${base}/weekly"><button class="g">أرسل التقرير الأسبوعي لرقمي الآن</button></form></div>
 <div class="c"><h2>🧪 تجربة (تصل لرقمك فقط ولا تغيّر حالة الخط)</h2>
 <form method="post" action="${base}/test"><button name="kind" value="down">رسالة انقطاع</button><button name="kind" value="up">رسالة عودة</button></form></div>
 <div class="c"><h2>⚙️ الإعدادات</h2><form method="post" action="${base}/save">
@@ -312,6 +487,10 @@ ${notice ? `<div class="c ${notice.ok ? "ok" : "bad"}">${esc(notice.text)}</div>
 <label>التوكن (apiTokenInstance) ${c.token ? '<span class="ok">✓ محفوظ (اتركه فارغاً للإبقاء عليه)</span>' : ""}</label><input name="token" type="password" autocomplete="off" dir="ltr">
 <label>رقمك للتجربة (مع رمز الدولة، بدون +)</label><input name="me" value="${esc(c.me)}" dir="ltr" inputmode="numeric" placeholder="9639xxxxxxxx">
 ${gsel}
+<label>لا تُرسل رسالة الانقطاع إلا إذا استمر (بالدقائق)</label><input name="delayMin" value="${esc(c.delayMin)}" inputmode="numeric">
+<label>الحد الأقصى للرسائل في الساعة (0 = بلا حد)</label><input name="cap" value="${esc(c.cap)}" inputmode="numeric">
+<label>رابط نبضة فحص «بوت الواتساب» في Healthchecks ${c.hc ? '<span class="ok">✓</span>' : ""}</label><input name="hc" value="${esc(c.hc)}" dir="ltr" placeholder="https://hc-ping.com/...">
+<input type="hidden" name="weeklySet" value="1"><label><input type="checkbox" name="weekly" value="1" style="width:auto" ${c.weekly ? "checked" : ""}> تقرير أسبوعي لرقمي كل سبت 9 صباحاً</label>
 <button>حفظ</button></form>
 <form method="post" action="${base}/groups"><button class="g">اجلب مجموعاتي من الواتساب</button></form></div>
 <div class="c"><h2>🔗 روابط Healthchecks</h2><div class="s">يوضع هذان الرابطان في تكامل Webhook على فحص «الخط التركي»:</div>
@@ -319,7 +498,7 @@ ${gsel}
 <div style="margin-top:6px">عند العودة:<br><code dir="ltr">${esc(origin)}/h/${esc(hookKey)}/up</code></div>
 <form method="post" action="${base}/reset" onsubmit="return confirm('اعتبار الخط يعمل الآن دون إرسال رسالة؟')"><button class="g">تصفير حالة الخط (بدون إرسال)</button></form></div>
 <div class="c"><h2>🕘 آخر الأحداث</h2>${logs}</div>
-<div class="s" style="text-align:center">الرسائل: 10 للانقطاع، 10 للعودة، 3 أسطر تنويه · لا تتكرر الصيغة نفسها مرتين متتاليتين</div>
+<div class="s" style="text-align:center">الرسائل: 10 للانقطاع، 10 للعودة، 3 أسطر تنويه · لا تتكرر الصيغة نفسها مرتين متتاليتين · الانقطاع القصير لا يُرسل وتُحذف عودته أيضاً</div>
 </div></body></html>`;
 }
 
@@ -356,6 +535,7 @@ export default {
           const r = await store.test(f.kind === "up" ? "up" : "down");
           notice = r.ok ? { ok: true, text: "أُرسلت رسالة التجربة لرقمك ✓" } : { ok: false, text: "فشل الإرسال: " + r.err };
         } else if (action === "groups") { groups = await store.groups(); notice = groups.err ? { ok: false, text: groups.err } : { ok: true, text: `وجدت ${groups.list.length} مجموعة. اختر واحدة ثم اضغط حفظ.` }; }
+        else if (action === "weekly") { const r = await store.weekly(true); notice = r.ok ? { ok: true, text: "أُرسل التقرير لرقمك ✓" } : { ok: false, text: "فشل إرسال التقرير" }; }
         else if (action === "reset") { await store.resetLine(); notice = { ok: true, text: "اعتُبر الخط يعمل الآن (بدون إرسال)" }; }
       }
       const s = await store.getState();
@@ -364,5 +544,12 @@ export default {
     }
 
     return new Response("not found", { status: 404 });
+  },
+
+  // كل ساعة: فحص واتساب. كل سبت 6:00 UTC (9 صباحاً بدمشق): التقرير الأسبوعي
+  async scheduled(ev, env, ctx) {
+    const store = env.STORE.get(env.STORE.idFromName("main"));
+    if (ev.cron === "0 6 * * 6") await store.weekly();
+    else await store.hourly();
   },
 };
