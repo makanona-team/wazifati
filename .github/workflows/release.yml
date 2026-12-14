@@ -5,7 +5,7 @@ name: بناء ونشر التطبيق
 on:
   push:
     branches: [ main, dev ]
-    paths-ignore: [ 'README.md', 'worker/**', 'scraper/**', '.github/workflows/deploy.yml', '.github/workflows/scrape.yml' ]
+    paths-ignore: [ 'README.md', 'worker/**', 'scraper/**', 'net-alert/**', '.github/workflows/deploy.yml', '.github/workflows/scrape.yml', '.github/workflows/net-alert.yml' ]
   workflow_dispatch:
   workflow_run:
     workflows: [ 'نشر الخادم (Cloudflare)' ]

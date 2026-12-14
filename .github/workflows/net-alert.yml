@@ -1,0 +1,38 @@
+name: تنبيه انقطاع شبكة الموسى (Cloudflare)
+
+# ينشر Worker «mousa-net-alert» الذي يرسل رسالة واتساب بصيغة مختلفة عند انقطاع الخط التركي وعودته.
+# مستقل عن تطبيق وظيفتي: يعمل فقط عند تغيير مجلد net-alert.
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'net-alert/**', '.github/workflows/net-alert.yml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: net-alert
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: اختبار الصيغ
+        run: node net-alert/test/run.mjs
+      - name: النشر (deploy)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          cd net-alert
+          npx --yes wrangler@4 deploy 2>&1 | tee ../deploy.log
+          SUB=$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | python3 -c "import sys,json;print((json.load(sys.stdin).get('result') or {}).get('subdomain',''))")
+          echo "WORKER_URL=https://mousa-net-alert.$SUB.workers.dev"
+          curl -s --max-time 20 "https://mousa-net-alert.$SUB.workers.dev/health" || true
