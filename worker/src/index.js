@@ -5,7 +5,7 @@ import { classify, dupKeys, LABELS, jobScore, tenderInfo, learnInfo, SPECS, norm
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.2';
+const VERSION = '4.2.1';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -1118,6 +1118,17 @@ export class Db {
     const d = String(q.data || 'p'), chat = q.message.chat.id, mid = q.message.message_id;
     let mm;
     if ((mm = d.match(/^e([jl]):(\d+)(?::(\w+)(?::(\w+))?)?$/))) return this.edCallback(q, mm[1], +mm[2], mm[3] || '', mm[4] || '', ad, ans);   // 4.1: تعديل الأدمن من البوت
+    if ((mm = d.match(/^lz:(\d+):([fp])$/))) {   // 4.1.6: حقوق مصدر كامل
+      let list = []; try { list = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_lv'`) || {}).v || '[]'); } catch (_) { /* */ }
+      if (+mm[1] >= list.length) return ans('القائمة تغيّرت، حدّث ثم أعد المحاولة');
+      const pv = list[+mm[1]], rt = mm[2] === 'f' ? 'free' : 'prot';
+      const cnt = (this.one(`SELECT COUNT(*) n FROM learn WHERE ftype IS NOT NULL AND rights='unk' AND hidden=0 AND provider IS ?`, pv) || {}).n || 0;
+      this.run(`UPDATE learn SET rights=?, pub_req=? WHERE ftype IS NOT NULL AND rights='unk' AND hidden=0 AND provider IS ?`, rt, rt === 'free' ? 1 : 0, pv);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_idx_dirty','1'),('lib_regroup','1')`);
+      this.evAdd('lib_rights_src', mm[2], cnt);
+      await ans(`${rt === 'free' ? '✅ مجاني' : '⚠️ محمي'}: ${cnt} ملفاً`);
+      return this.botPanel(chat, mid, 'lv', ad, q.from.id);
+    }
     if ((mm = d.match(/^l([fp]):(\d+)$/))) {   // حقوق ملف
       this.libSetRights(+mm[2], mm[1] === 'f' ? 'free' : 'prot');
       const lbl = mm[1] === 'f' ? '✅ صار مجانياً — يُنشر في المكتبة العامة مع الجولة القادمة' : '⚠️ صار محمياً — يُزال من المكتبة العامة ويبقى في أرشيفك';
@@ -1461,6 +1472,7 @@ export class Db {
       kb = [[{ text: `❔ غير معروفة (${st.unk})`, callback_data: 'lq:unk:0' }, { text: `⚠️ محمية (${st.prot})`, callback_data: 'lq:prot:0' }], [{ text: `✅ مجانية (${st.free})`, callback_data: 'lq:free:0' }],
         [{ text: '👥 مجموعة المكتبة', callback_data: 'lg' }, { text: `📁 أقسام المكتبة${this.secPending() ? ' (' + this.secPending() + ')' : ''}`, callback_data: 'ls' }],
         [{ text: `📂 ملفات بلا تصنيف (${this.miscCount()})`, callback_data: 'lu' }],
+        [{ text: `🧾 قرار الحقوق حسب المصدر (${st.unk})`, callback_data: 'lv' }],
         [{ text: '🔎 ابحث عن ملفات', callback_data: 'lsq' }], [{ text: '♻️ استعادة المكتبة إلى قناة/مجموعة جديدة', callback_data: 'lr' }], [{ text: '🔄 تحديث', callback_data: 'lb' }], back];
     } else if (k === 'ls') {   // 4.0: أقسام بوتات المكتبات ← اختصاص / مستقل / إخفاء
       const parts = v.split(':');
@@ -1563,6 +1575,14 @@ export class Db {
         ...(S.revive.length ? [[{ text: `♻️ عاد للنشاط (${S.revive.length})`, callback_data: 'sr:r:0' }]] : []),
         ...(ad.owner ? [[{ text: `⚙️ النقل التلقائي: ${auto ? 'مفعّل' : 'معطّل'}`, callback_data: 'sr:auto' }]] : []),
         [{ text: '🔄 تحديث', callback_data: 'sr' }, { text: '📡 المصادر', callback_data: 'src' }]];
+    } else if (k === 'lv') {   // 4.1.6: قرار الحقوق للمصدر كله بضغطة (بدل ملف ملف)
+      const rows = this.q(`SELECT provider, COUNT(*) n, SUM(CASE WHEN arch>0 THEN 1 ELSE 0 END) a FROM learn WHERE ftype IS NOT NULL AND rights='unk' AND hidden=0 GROUP BY provider ORDER BY n DESC LIMIT 8`);
+      const tot = n(`SELECT COUNT(*) n FROM learn WHERE ftype IS NOT NULL AND rights='unk' AND hidden=0`), srcs = n(`SELECT COUNT(*) n FROM (SELECT 1 FROM learn WHERE ftype IS NOT NULL AND rights='unk' AND hidden=0 GROUP BY provider)`);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_lv',?)`, JSON.stringify(rows.map(r => r.provider)));
+      const done = this.evBy('lib_rights_src', 30).map(r => `${r.v === 'f' ? '✅ مجاني' : '⚠️ محمي'}: ${r.n} ملفاً`).join(' • ');
+      text = `🧾 قرار الحقوق حسب المصدر\n\n❔ غير معروفة: ${tot} ملفاً من ${srcs} مصدراً` + (rows.length ? '\n\nأكثر المصادر عدداً:\n' + rows.map((r, i) => `${i + 1}. ${String(r.provider || 'بلا مصدر').slice(0, 40)} — ${r.n} ملفاً (${r.a || 0} في الأرشيف)`).join('\n') : '\n\nلا شيء بانتظار قرارك ✅') +
+        `\n\n✅ المجاني يُنشر في المكتبة العامة مع الجولة القادمة (150 في الجولة). ⚠️ المحمي يبقى في أرشيفك فقط.\nالمحجوب بفلتر المحتوى يبقى محجوباً مهما كان القرار.` + (done ? `\n\n📊 قراراتك (30 يوماً): ${done}` : '');
+      kb = [...rows.map((r, i) => [{ text: `✅ ${i + 1} مجاني`, callback_data: `lz:${i}:f` }, { text: `⚠️ ${i + 1} محمي`, callback_data: `lz:${i}:p` }]), [{ text: '🔄 تحديث', callback_data: 'lv' }], [{ text: '📚 المكتبة', callback_data: 'lb' }]];
     } else if (k === 'lq') {
       const rt = ['unk', 'prot', 'free'].includes(arg) ? arg : 'unk', page = Math.max(0, +v.split(':')[2] || 0);
       const rows = this.q(`SELECT id, title, specs, doctype, lang, rights, publisher, fsize, provider FROM learn WHERE ftype IS NOT NULL AND rights=? AND hidden=0 ORDER BY id DESC LIMIT 9 OFFSET ?`, rt, page * 8);
