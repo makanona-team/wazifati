@@ -5,7 +5,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 
-export const VERSION = "1.0";
+export const VERSION = "1.1";
 
 // بصمة مفتاح رابط Healthchecks وبصمة مفتاح صفحة الإدارة (المفاتيح نفسها ليست هنا)
 // مفتاح Healthchecks مشتق من مفتاح الإدارة، لذلك تعرضه صفحة الإدارة فقط
@@ -211,6 +211,8 @@ export class Store extends DurableObject {
     const s = await this.load();
     const now = Date.now();
     const msg = buildMessage(kind, now, kind === "up" ? now - 37 * 60000 : 0, s.last);
+    s.last[kind] = msg.idx;
+    s.last.footer = msg.footer;
     const res = await this.send(s.cfg, normChat(s.cfg.me), "🧪 تجربة\n" + msg.text);
     s.log.unshift({ t: now, k: kind, to: "test", ok: res.ok, note: res.err || "تجربة لرقمي", text: msg.text });
     await this.save(s);
