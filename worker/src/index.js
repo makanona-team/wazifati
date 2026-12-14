@@ -5,7 +5,7 @@ import { titleSpecs, bodySpecs, classify, dupKeys, LABELS, jobScore, tenderInfo,
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.2.2';
+const VERSION = '4.2.3';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -613,7 +613,9 @@ export class Db {
     if (!this._rmap && !this._wmap) return;
     const now = Date.now();
     // 4.1.3: كل 5 دقائق بدل كل دقيقة (العدّاد نفسه كان يكتب عشرات الصفوف كل دقيقة)
-    if (!force && now - (this._rfAt || 0) < 300e3) return;
+    // 4.2.3: كل دقيقتين، أو فوراً إن تجمّع أكثر من 1000 قراءة (الخادم ينام ويضيع العدّاد غير المحفوظ — كان يُخفي ثلاثة أرباع القراءات)
+    const pend = Object.values(this._rmap || {}).reduce((a, b) => a + b, 0);
+    if (!force && pend < 1000 && now - (this._rfAt || 0) < 120e3) return;
     this._rfAt = now;
     const m = this._rmap || {}; this._rmap = null;
     const wm = this._wmap || {}; this._wmap = null; const wsm = this._wsmap || {}; this._wsmap = null;
@@ -1324,6 +1326,7 @@ export class Db {
         `المتوقع لنهاية اليوم: ${this.writesProj()}%\nالحماية: تحذير 50% • 🟡 اقتصادي 70% • 🧊 تجميد 80%\n\n`;
       text = wText + `🧯 القراءات (حد Cloudflare المجاني: 5 ملايين صف يومياً، يُصفَّر 3:00 فجراً)\n\nاليوم: ${(eff / 1e6).toFixed(2)} مليون (${pct}%)\n${bar}\n` +
         (cf ? `📡 رقم Cloudflare: ${(cf.n / 1e6).toFixed(2)} م • عدّادنا: ${(rd.n / 1e6).toFixed(2)} م` : this.env.CF_API_TOKEN ? `⚠️ تعذّر رقم Cloudflare: ${(this._cf || {}).err || '…'}` : `ℹ️ العدّاد التقريبي (لرقم Cloudflare الدقيق أضف مفتاح التحليلات)`) +
+        (cf && cf.n > rd.n ? `\n❓ غير منسوب: ${((cf.n - rd.n) / 1e6).toFixed(2)} م (${Math.round(100 * (cf.n - rd.n) / cf.n)}%) — قراءات لم يلتقطها العدّاد (إقلاع/ترحيل/نوم الخادم)` : '') +
         `\n\nحسب الجزء (اليوم):\n` +
         (by.map(x => `• ${this.readTagName(x.v)}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'} (${Math.round(100 * x.n / tot)}%)`).join('\n') || 'لا قراءات مسجّلة بعد.') +
         runLine + (subs.length ? '\n\n🔬 أعلى العمليات:\n' + subs.map(x => `• ${x.v}: ${x.n >= 1e6 ? (x.n / 1e6).toFixed(2) + ' م' : Math.round(x.n / 1e3) + ' ألف'}`).join('\n') : '') +
@@ -4426,7 +4429,9 @@ export class Db {
     }
     const full = (this.one(`SELECT v FROM meta WHERE k='lib_regroup'`) || {}).v === '1';
     const cols = `id, title, specs, doctype, lang, rights, publisher, fsize, arch, sec, section, gmsg, gtopic, nolib`;
-    const rows = full ? this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 ORDER BY id LIMIT 5000`)
+    // 4.2.3: إن لم تجد الجولة السابقة عملاً (لا نشر ولا حذف ولا وصف) نتوقف عن مسح الملفات 20 دقيقة (كانت تقرأ حتى 400 صف في كل استدعاء)
+    let idle = null; if (!full) { try { idle = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_gq_idle'`) || {}).v || 'null'); } catch (_) { /* */ } if (idle && Date.now() - idle.at >= 20 * 60e3) idle = null; }
+    const rows = idle ? [] : full ? this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 ORDER BY id LIMIT 5000`)
       : this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL ORDER BY (provider IN (${ph})) DESC, id LIMIT 400`, ...bots);
     if (full) this.run(`DELETE FROM meta WHERE k='lib_regroup'`);
     // إن تعذّر على البوت إنشاء موضوع، يُنشئه حساب القراءة (need) ثم يُعاد الطلب
@@ -4444,7 +4449,7 @@ export class Db {
     const drop = [...drop0.slice(0, 100), ...(full || (this.one(`SELECT v FROM meta WHERE k='lib_dropchk'`) || {}).v !== this.dayDm() ? (this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_dropchk',?)`, this.dayDm()), this.q(`SELECT id, gmsg FROM learn INDEXED BY learn_gm WHERE gmsg>0 AND (rights<>'free' OR hidden<>0 OR nolib=1) LIMIT 100`)) : [])];
     // 4.1: ملفات عدّلها المشرف من البوت: وصف جديد، أو نقل لموضوع آخر، أو حذف من المجموعة
     const recap = [];
-    for (const r of this.q(`SELECT ${cols}, hidden FROM learn INDEXED BY learn_recap WHERE recap=1 LIMIT 40`)) {
+    for (const r of (idle ? [] : this.q(`SELECT ${cols}, hidden FROM learn INDEXED BY learn_recap WHERE recap=1 LIMIT 40`))) {
       if (!r.gmsg) { this.run(`UPDATE learn SET recap=0 WHERE id=?`, r.id); continue; }
       const tk = r.rights === 'free' && !r.hidden && r.arch > 0 ? this.topicFor(r) : null;
       if (!tk) { if (!drop.some(x => x.id === r.id)) drop.push({ id: r.id, gmsg: r.gmsg }); continue; }
@@ -4454,8 +4459,12 @@ export class Db {
     const hide = (this.one(`SELECT v FROM meta WHERE k='lib_group_hidden'`) || {}).v !== g && +((this.one(`SELECT v FROM meta WHERE k='lib_group_hide_try'`) || {}).v || 0) < Date.now() - DAY;
     // 4.0.14: العدد المتبقي: من الصفوف المقروءة إن كانت أقل من الحد، وإلا عدّ مخزّن يُحدَّث كل 6 ساعات
     let left;
-    if (!full && rows.length < 400) left = rows.length;
+    if (idle) left = idle.left;
+    else if (!full && rows.length < 400) left = rows.length;
     else { const lc = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_left'`) || {}).v || '{}'); if (Date.now() - (lc.at || 0) < 6 * 3600e3) left = lc.n; else { left = (this.one(`SELECT COUNT(*) n FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL`) || {}).n || 0; this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_left',?)`, JSON.stringify({ n: left, at: Date.now() })); } }
+    if (!idle && !full && !out.length && !drop.length && !recap.length && !need.size && !botFail) { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_gq_idle',?)`, JSON.stringify({ at: Date.now(), left })); this.evAdd('lib_idle', 'set'); }
+    else if (idle) this.evAdd('lib_idle', 'skip');
+    else if (out.length || drop.length || recap.length) this.run(`DELETE FROM meta WHERE k='lib_gq_idle'`);
     return { group: g, post: out, drop, recap, hide: hide ? 1 : 0, left, focus: this.libFocus() ? 1 : 0, need: [...need].map(([key, title]) => ({ key, title })), err: botFail ? (this.one(`SELECT v FROM meta WHERE k='lib_group_err'`) || {}).v || '' : '' };
   }
   async libGroupDone(b) {
