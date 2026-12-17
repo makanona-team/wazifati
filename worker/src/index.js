@@ -5,7 +5,7 @@ import { titleSpecs, bodySpecs, classify, dupKeys, LABELS, jobScore, tenderInfo,
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.2.3';
+const VERSION = '4.2.4';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -687,6 +687,7 @@ export class Db {
         if (b.k === 'notif') for (const x of ['sent', 'spec', 'cv', 'saved', 's_untitled', 's_train', 's_gender', 's_gov', 's_nospec', 's_weak', 's_wide', 's_abroad', 's_learn']) { const n = Math.min(500, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', x, n); }
         if (b.k === 'notif_nope') { this.evAdd('nt', 'nope_clicks'); for (const x of ['n', 'spec', 'cv', 'saved', 'gov']) { const n = Math.min(100, Math.max(0, +b[x] || 0)); if (n) this.evAdd('nt', 'nope_' + x, n); } }
         if (b.k === 'gender') this.evAdd('gender', String(+b.v || 0));
+        if (b.k === 'upd_fix' && ['done', 'restart'].includes(b.v)) this.evAdd('upd_fix', b.v);   // 4.1.1: إصلاح تلقائي لتنزيل تحديث عالق (HTTP 416)
         // 4.0.13: إشعار لكل فرصة: الفتح والحفظ
         if (b.k === 'notif_open') { const w = String(b.why || ''); this.evAdd('nt', 'open'); this.evAdd('nt', 'open_' + (w.includes('🎯') ? 'spec' : w.includes('📄') ? 'cv' : w.includes('🔎') ? 'saved' : 'other')); }
         if (b.k === 'notif_save') this.evAdd('nt', 'save');
@@ -5700,6 +5701,7 @@ export class Db {
     if (st) st.sub = prev;
   }
   evSet(k, n, v = '') { this.run(`INSERT OR REPLACE INTO ev(day,k,v,n) VALUES(?,?,?,?)`, this.dayDm(), k, v, n); }
+  evSumSub(k, v, days) { return (this.one(`SELECT SUM(n) n FROM ev WHERE k=? AND v=? AND day>?`, k, v, this.dayDm(days)) || {}).n || 0; }
   evSum(k, days) { return (this.one(`SELECT SUM(n) n FROM ev WHERE k=? AND day>?`, k, this.dayDm(days)) || {}).n || 0; }
   evBy(k, days) { return this.q(`SELECT v, SUM(n) n FROM ev WHERE k=? AND day>? GROUP BY v ORDER BY n DESC`, k, this.dayDm(days)); }
   jobEv(id, k) { try { this.run(`INSERT INTO job_ev(job_id,k,n) VALUES(?,?,1) ON CONFLICT(job_id,k) DO UPDATE SET n=n+1`, id, k); } catch (_) { /* */ } }
@@ -5964,6 +5966,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
       `⬇ صفحة التحميل: ${page} زيارة${page ? ' (' + by('dl_page') + ')' : ''}`,
       `📦 تحميلات: ${apk}${apk ? ' (' + by('apk') + ')' : ''} • 🤖 ملفات من البوت: ${botf}`,
       `📲 تثبيتات جديدة: ${inst} • 👤 حسابات جديدة: ${acc}`,
+      (() => { const d = this.evSumSub('upd_fix', 'done', days), r = this.evSumSub('upd_fix', 'restart', days); return d + r ? `🩹 تحديثات عالقة أُصلحت تلقائياً: ${d + r} (أكمل ${d} • أعاد التنزيل ${r})` : ''; })(),
       `🔻 التحويل: ${page} زيارة ← ${apk + botf} تحميل ← ${inst} تثبيت ← ${acc} حساب`,
       `📣 القناة: ${subsNow} مشترك${subsThen != null ? ` (${subsNow - subsThen >= 0 ? '+' : ''}${subsNow - subsThen})` : ''} • منشورات: ${posts}`,
       spN ? `⚡ سرعة النشر: متوسط ${spAvg < 60 ? spAvg + ' دقيقة' : (spAvg / 60).toFixed(1) + ' ساعة'} من نشر المصدر حتى قناتنا (${spN} منشور)` : '',

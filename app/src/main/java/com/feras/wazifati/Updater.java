@@ -276,6 +276,27 @@ public final class Updater {
         HttpURLConnection con = open(url);
         if (have > 0) con.setRequestProperty("Range", "bytes=" + have + "-");
         int code = con.getResponseCode();
+        if (code == 416) {
+            // 4.1.1: الملف المؤقت مكتمل أصلاً (أُغلق التطبيق قبل إعادة التسمية) أو تالف → لا نعلق على «HTTP 416» للأبد
+            String cr = con.getHeaderField("Content-Range");
+            long full = -1;
+            try { if (cr != null && cr.contains("/")) full = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1).trim()); } catch (Throwable ignored) { }
+            con.disconnect();
+            if (full > 0 && part.length() == full) {
+                if (f.exists()) f.delete();
+                if (part.renameTo(f)) {
+                    Store.p(c).edit().putLong("upd_size_" + ver, f.length()).apply();
+                    Sync.ev(new org.json.JSONObject().put("k", "upd_fix").put("v", "done"));
+                    pr.on(100);
+                    return f;
+                }
+            }
+            part.delete();
+            Sync.ev(new org.json.JSONObject().put("k", "upd_fix").put("v", "restart"));
+            have = 0;
+            con = open(url);
+            code = con.getResponseCode();
+        }
         boolean resume = code == 206;
         if (code != 200 && !resume) throw new Exception("HTTP " + code);
         if (!resume) have = 0;
