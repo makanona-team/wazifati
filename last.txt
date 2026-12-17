@@ -1,0 +1,35 @@
+status: success run: 50109169297
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+Total Upload: 828.50 KiB / gzip: 198.76 KiB
+Worker Startup Time: 27 ms
+Your Worker has access to the following bindings:
+Binding                                Resource                  
+env.DB (Db)                            Durable Object            
+env.GOOGLE_CLIENT_ID ("(hidden)")      Environment Variable      
+
+Uploaded wazifati (3.22 sec)
+Deployed wazifati triggers (1.77 sec)
+  https://wazifati.eng-feras8585.workers.dev
+  schedule: */10 * * * *
+Current Version ID: c6ce1b27-8f1c-47b9-8ecc-b424e45edca2
+
+Cloudflare collects anonymous telemetry about your usage of Wrangler. Learn more at https://github.com/cloudflare/workers-sdk/tree/main/packages/wrangler/telemetry.md
+URL=https://wazifati.eng-feras8585.workers.dev
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+🌀 Creating the secret for the Worker "wazifati"
+✨ Success! Uploaded secret INGEST_KEY
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+🌀 Creating the secret for the Worker "wazifati"
+✨ Success! Uploaded secret TG_BOT_TOKEN
+
+ ⛅️ wrangler 4.175.0
+────────────────────
+🌀 Creating the secret for the Worker "wazifati"
+✨ Success! Uploaded secret TG_CHAT_ID
