@@ -5,7 +5,7 @@ import { titleSpecs, bodySpecs, classify, dupKeys, LABELS, jobScore, tenderInfo,
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.2.5';
+const VERSION = '4.2.6';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -667,8 +667,35 @@ export class Db {
   }
   readTagName(t) { return { boot: '🔌 إقلاع الخادم', bot: '🤖 البوت', scrape: '📥 الجلب', library: '📚 المكتبة', channel: '📣 القناة', reader: '👥 حسابات القراءة', admin: '🛠 الإدارة', web: '🌐 صفحات الويب', app: '📱 التطبيق', alarm: '⏰ المنبّه', meter: '📊 العدّاد', cleanup: '🧹 التنظيف', other: 'أخرى' }[t] || t; }
 
+  /** 4.2.6: حدّ الطلبات المجهولة (في الذاكرة، بلا كتابات): لكل عنوان كل 10 دقائق + سقف يومي عام يحمي حد الكتابات المجاني */
+  rlHit(req, kind, perIp, perDay) {
+    const now = Date.now(), slot = Math.floor(now / 600e3), day = Math.floor(now / DAY);
+    if (!this._rl || this._rl.slot !== slot) this._rl = { slot, m: new Map() };
+    if (!this._rlDay || this._rlDay.day !== day) this._rlDay = { day, n: {}, told: 0 };
+    const k = kind + '|' + (req.headers.get('CF-Connecting-IP') || '?'), c = (this._rl.m.get(k) || 0) + 1;
+    if (this._rl.m.size < 20000 || c > 1) this._rl.m.set(k, c);
+    const over = c > perIp || (this._rlDay.n[kind] || 0) >= perDay;
+    if (!over) { this._rlDay.n[kind] = (this._rlDay.n[kind] || 0) + 1; return false; }
+    // إحصاء دفعات (كل 100) حتى لا يصير المنع نفسه كتابات، وتنبيه واحد في اليوم
+    this._rlN = (this._rlN || 0) + 1;
+    if (this._rlN === 1 || this._rlN % 100 === 0) this.evAdd('rl_block', kind, this._rlN === 1 ? 1 : 100);
+    if (this._rlN >= 300 && !this._rlDay.told) { this._rlDay.told = 1; this.ctx.waitUntil(this.notifyAdmins(`🚦 طلبات مجهولة كثيرة على الخادم (${kind}): تجاوزت الحد 300 مرة وتُمنع تلقائياً. التطبيق والبوت يعملان.`)); }
+    return true;
+  }
+  /** تنبيهات الأخطاء: 6 في الساعة كحد أقصى (الباقي يُسجَّل في «الأخطاء» بلا رسالة) */
+  alertOk() {
+    const h = Math.floor(Date.now() / 3600e3);
+    if (!this._al || this._al.h !== h) this._al = { h, n: 0 };
+    return ++this._al.n <= 6;
+  }
+
   async fetch0(req, url, p) {
     try {
+      if (!this.keyOk(req)) {
+        if (req.method === 'POST' && p.startsWith('/client/') && this.rlHit(req, 'client', 150, 15000)) return json({ ok: true });
+        if (req.method === 'POST' && (p === '/auth' || p === '/tg/login/start') && this.rlHit(req, 'login', 40, 5000)) return json({ error: 'محاولات كثيرة، انتظر 10 دقائق ثم أعد المحاولة' }, 429);
+        if (req.method === 'GET' && /^\/(j|go)\//.test(p) && this.rlHit(req, 'page', 200, 20000)) return new Response('محاولات كثيرة، أعد المحاولة بعد 10 دقائق', { status: 429, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      }
       const b = req.method === 'POST' ? await body(req) : {};
       // ----- عامة / للجالب -----
       if (req.method === 'GET' && p === '/') return this.home();
@@ -680,7 +707,7 @@ export class Db {
         if (['status_share', 'bot_open', 'lsec', 'job_img', 'cv_attach'].includes(b.k)) this.evAdd(b.k);
         // 3.9: إحصائيات البحث والتقديم من التطبيق (أعداد فقط، بلا ربط بشخص)
         if (b.k === 'q') this.logSearch(b.q, +b.n || 0, 'app');
-        if (b.k === 'apply' && +b.id) { const M = { '🔗 رابط التقديم': 'link', '📧 إيميل': 'mail', '💬 واتساب': 'wa', '📞 اتصال': 'call', '📋 نموذج': 'form' }; this.evAdd('apply_click', M[b.m] || 'link'); this.jobEv(+b.id, 'apply'); this.engageLearn(+b.id); }
+        if (b.k === 'apply' && +b.id) { const M = { '🔗 رابط التقديم': 'link', '📧 إيميل': 'mail', '💬 واتساب': 'wa', '📞 اتصال': 'call', '📋 نموذج': 'form' }; this.evAdd('apply_click', M[b.m] || 'link'); this.jobEv(+b.id, 'apply'); this.engageLearn(+b.id, bearer(req)); }
         if (b.k === 'applied') this.evAdd('applied');
         if (b.k === 'lib') this.evAdd('lib_click', String(b.sec || '').slice(0, 30));
         // 4.0.8: إحصاءات إشعارات التطبيق (أعداد فقط)
@@ -744,7 +771,7 @@ export class Db {
         if (p === '/tg/notify') { if (this.env.TG_BOT_TOKEN && this.env.TG_CHAT_ID) this.ctx.waitUntil(this.notifyTg(String(b.text || '').slice(0, 900))); return json({ ok: true }); }
         if (p === '/sources') return json({ sources: this.sourcesForRun() });
         if (req.method === 'GET' && p === '/admin/backup') return this.exportBackup();
-        if (req.method === 'POST' && p === '/admin/restore') return this.restoreBackup(b);
+        if (req.method === 'POST' && p === '/admin/restore') return this.restoreBackup(b, url.searchParams);
       }
 
       // ----- قراءة عامة (تصفّح كضيف + صفحات المشاركة) -----
@@ -970,7 +997,16 @@ export class Db {
       if (b.callback_query) await this.botCallback(b.callback_query);
       else if (b.inline_query) await this.botInline(b.inline_query);
       else if (b.message) await this.botMessage(b.message);
-    } catch (e) { /* لا نعيد خطأ لتيليغرام حتى لا يكرر الإرسال */ }
+    } catch (e) {   // لا نعيد خطأ لتيليغرام حتى لا يكرر الإرسال؛ 4.2.6: لكن نسجّله وننبّه ونردّ على المستخدم
+      try {
+        const what = b.callback_query ? 'زر ' + String(b.callback_query.data || '').split(':')[0] : b.inline_query ? 'بحث مضمّن' : 'رسالة';
+        this.evAdd('bot_err', what);
+        this.clientReport({ kind: 'crash', ver: 'bot ' + VERSION, code: what, msg: String(e && e.message || e), trace: String(e && e.stack || '') });
+        const chat = b.callback_query ? b.callback_query.message && b.callback_query.message.chat.id : b.message && b.message.chat && b.message.chat.type === 'private' && b.message.chat.id;
+        if (b.callback_query) await this.tgApi('answerCallbackQuery', { callback_query_id: b.callback_query.id });
+        if (chat) await this.tgApi('sendMessage', { chat_id: chat, text: '⚠️ حدث خطأ أثناء تنفيذ طلبك، وسُجّل ليُصلَح. جرّب مرة أخرى بعد قليل.' });
+      } catch (_) { /* */ }
+    }
     return json({ ok: true });
   }
 
@@ -1814,13 +1850,14 @@ export class Db {
   pubUrl(r) { return this.pubInfo(r).u; }
   pubInfo(r) {
     const u = String(r.url || '');
-    if (!/^https?:\/\/(t\.me|telegram\.me)\//i.test(u)) return { u, src: r.src };
+    const nm = String(r.src || ''), site = this.srcSite(r);
+    if (!/^https?:\/\/(t\.me|telegram\.me)\//i.test(u)) return { u, src: /^https?:/i.test(nm) ? (site || 'موقع ويب') : nm };
     if (!this._cmap || Date.now() - this._cmap.at > 30 * 60e3) {
       const m = new Map(); for (const x of this.q(`SELECT job_id, msg_id FROM chan_posted INDEXED BY chan_posted_pub WHERE skip=0 AND msg_id>0`)) m.set(x.job_id, x.msg_id);
       this._cmap = { at: Date.now(), m, cfg: this.chanCfg() };
     }
     const mid = this._cmap.m.get(r.id), link = mid && this.chanLink(this._cmap.cfg, mid);
-    return link ? { u: link, src: '📣 قناة وظيفتي' } : { u, src: r.src };
+    return link ? { u: link, src: '📣 قناة وظيفتي' } : { u, src: '📡 تيليغرام' };   // 4.2.6: لا نعرض أسماء قنوات أخرى
   }
 
   /** وصف المرفقات للتطبيق: الصور وملف الإعلان (يُفتح من خادمنا /m/<id>) */
@@ -2374,7 +2411,7 @@ export class Db {
       }
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','6')`);
     }
-    if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '3') {   // 4.2.5: '3' بعد حذف model/موديل   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
+    if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '4') {   // 4.2.5: '3' بعد حذف model/موديل   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
       this._mfix = true;
       const now = Date.now(); let freed = 0;
       for (const r of this.q(`SELECT * FROM jobs WHERE hidden IN (5,6) AND mod>0 AND created > ?`, now - 30 * DAY)) {
@@ -2386,24 +2423,37 @@ export class Db {
         this.run(`UPDATE jobs SET hidden=?, mod=?, mod_why=?, unhid=CASE WHEN ?=0 THEN ? ELSE unhid END, updated=? WHERE id=?`, hid, lvl, mo.why.join(' • ').slice(0, 300) || null, hid, now, now, r.id);
         if (hid === 0) { freed++; this.run(`DELETE FROM chan_review WHERE job_id=? AND state=0`, r.id); }
         else this.run(`UPDATE chan_review SET contact=? WHERE job_id=? AND state=0`, '🛡 ' + mo.why.join(' • ').slice(0, 250), r.id);
+        if (hid === 5) this.run(`INSERT OR IGNORE INTO chan_review(job_id,state,contact,at) VALUES(?,0,?,?)`, r.id, '🛡 ' + mo.why.join(' • ').slice(0, 250), now);
       }
       for (const r of this.q(`SELECT id, title, text, src FROM learn WHERE hidden=5`)) {
         const mo = moderate(String(r.text || ''), { title: r.title }, { learn: 1, kw: this.modKw(), relok: false });
         if (!mo.level) this.run(`UPDATE learn SET hidden=0, mod_why=? WHERE id=?`, '', r.id);
       }
-      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('mod_fix','3')`);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('mod_fix','4')`);
       if (freed) this.ctx.waitUntil(this.notifyAdmins(`🛡 حدّثتُ قاموس الفلتر: أُفرج عن ${freed} إعلان كان محجوزاً خطأً وأُزيلت من مراجعتك.`));
     }
     if (!this._tfix && (this.one(`SELECT v FROM meta WHERE k='title_fix'`) || {}).v !== '2') {   // 3.9.1: إصلاح العناوين (أرقام وظّفني، «المسمى الوظيفي»، «الشاغر الوظيفي:»)
       this._tfix = true;
       const now = Date.now();
-      for (const r of this.q(`SELECT id, title, text, specs, kind FROM jobs WHERE created > ? AND kind='job'`, now - 30 * DAY)) {
+      for (const r of this.q(`SELECT id, title, text, specs, kind FROM jobs WHERE created > ? AND kind='job' AND COALESCE(edited_at,0)=0`, now - 30 * DAY)) {
         const c = classify(r.text || '', { now: new Date(), learned: this.specLearned(), unlearned: this.specUnlearned() });
         if (c.title === r.title && !c.untitled) continue;
         const specs = r.specs === 'other' || c.untitled ? c.specs.join(',') : r.specs;
         this.run(`UPDATE jobs SET title=?, untitled=?, specs=?, updated=?, hay=NULL WHERE id=?`, c.title, c.untitled ? 1 : 0, specs, now, r.id);
       }
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('title_fix','2')`);
+    }
+    if (!this._t6 && (this.one(`SELECT v FROM meta WHERE k='title_fix6'`) || {}).v !== '1') {   // 4.2.6: عناوين هي بنود شروط أو سطر موعد (لا يمسّ ما عدّلته أنت)
+      this._t6 = true;
+      const now = Date.now();
+      for (const r of this.q(`SELECT id, title, text, specs, kind FROM jobs WHERE created > ? AND COALESCE(edited_at,0)=0`, now - 30 * DAY)) {
+        if (!r.title || !badTitle(r.title)) continue;
+        const c = classify(r.text || '', { now: new Date(), learned: this.specLearned(), unlearned: this.specUnlearned() });
+        if (c.title === r.title || (r.kind === 'tender' && !c.title)) continue;
+        this.run(`UPDATE jobs SET title=?, untitled=?, updated=?, hay=NULL WHERE id=?`, c.title, c.untitled ? 1 : 0, now, r.id);
+        this.evAdd('title_fix6');
+      }
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('title_fix6','1')`);
     }
     if (!this._hayDone) {   // 3.9: نص البحث للفرص القديمة على دفعات (فهرس جزئي: لا يقرأ إلا الصفوف الناقصة)
       const hr = this.q(`SELECT id, title, org, text FROM jobs INDEXED BY jobs_hay_null WHERE hay IS NULL LIMIT 400`);
@@ -2826,14 +2876,14 @@ export class Db {
     const kb = this.kbFor(`${kind} ${code} ${msg} ${trace}`);
     // 3.0.3: الانهيارات تصل للبوت أيضاً — أول ظهور، ثم مرة كل 12 ساعة لنفس الخطأ
     const row = this.one(`SELECT id, notified, count FROM client_reports WHERE sig=?`, sig);
-    if (kind === 'crash' && row && now - (row.notified || 0) > 12 * 3600e3 && this.env.TG_BOT_TOKEN && this.env.TG_CHAT_ID) {
+    if (kind === 'crash' && row && now - (row.notified || 0) > 12 * 3600e3 && this.env.TG_BOT_TOKEN && this.env.TG_CHAT_ID && this.alertOk()) {
       this.run(`UPDATE client_reports SET notified=? WHERE id=?`, now, row.id);
       const top = trace.split('\n').filter(x => x.trim()).slice(0, 4).join('\n');
       const txt = `💥 ${row.count > 1 ? 'تكرر' : 'انهيار جديد'} في وظيفتي (v${ver})${row.count > 1 ? ` ×${row.count}` : ''}\n📱 ${model || '?'} (Android ${android || '?'})${rooted ? ' 🔓 روت' : ''}\n🔎 ${code}: ${msg.slice(0, 200)}\n${top.slice(0, 600)}`
         + (kb ? `\n\n💡 معروف: ${kb.title}\n${kb.fix}` : '\n\n❓ خطأ غير معروف بعد — أضف حله من التطبيق: المزيد ← الأخطاء');
       this.ctx.waitUntil(this.notifyTg(txt));
     }
-    if (kind === 'auth_fail' && this.env.TG_BOT_TOKEN && this.env.TG_CHAT_ID) {
+    if (kind === 'auth_fail' && this.env.TG_BOT_TOKEN && this.env.TG_CHAT_ID && this.alertOk()) {
       const txt = `⚠️ فشل تسجيل دخول في وظيفتي (v${ver})\n📱 ${model || 'غير معروف'} (Android ${android || '?'})${rooted ? '\n🔓 الجهاز عليه روت (Root)' : ''}\n❌ ${code}: ${msg}`;
       this.ctx.waitUntil(this.notifyTg(txt + (kb ? `\n💡 ${kb.title}: ${kb.fix}` : '')));
     }
@@ -3910,10 +3960,15 @@ export class Db {
   }
 
   /** 4.0.22: إعلان «مشكوك» يضغط المستخدمون «قدّم» عليه (3+) ← حقيقي، يدخل طابور القناة */
-  engageLearn(id) {
+  engageLearn(id, token) {
+    // 4.2.6: يُحتسب الحساب المسجَّل مرة واحدة فقط لكل إعلان (كانت 3 طلبات مجهولة تكفي)
     const j = this.one(`SELECT doubt FROM jobs WHERE id=?`, id);
-    if (!j || !j.doubt) return;
-    const n = (this.one(`SELECT n FROM job_ev WHERE job_id=? AND k='apply'`, id) || {}).n || 0;
+    if (!j || !j.doubt || !token) return;
+    const s = this.one(`SELECT email FROM sessions WHERE token=?`, token);
+    if (!s) return;
+    this.run(`CREATE TABLE IF NOT EXISTS apply_by (job_id INTEGER, email TEXT, at INTEGER, PRIMARY KEY(job_id, email))`);
+    this.run(`INSERT OR IGNORE INTO apply_by(job_id,email,at) VALUES(?,?,?)`, id, s.email, Date.now());
+    const n = (this.one(`SELECT COUNT(*) n FROM apply_by WHERE job_id=?`, id) || {}).n || 0;
     if (n >= 3) { this.run(`UPDATE jobs SET doubt=0, updated=? WHERE id=?`, Date.now(), id); this.evAdd('learn_auto', 'engage'); }
   }
 
@@ -5872,7 +5927,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     const r = this.one(`SELECT * FROM jobs WHERE id=?`, id);
     const b = r ? this.jobButtons(r)[i] : null;
     if (!b) return Response.redirect(`${SITE}/j/${id}`, 302);
-    this.evAdd('apply_click', b.k); this.jobEv(id, 'apply'); this.engageLearn(id);
+    this.evAdd('apply_click', b.k); this.jobEv(id, 'apply');
     return new Response(null, { status: 302, headers: { Location: b.href, 'Cache-Control': 'no-store' } });
   }
 
@@ -5969,6 +6024,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
       `⬇ صفحة التحميل: ${page} زيارة${page ? ' (' + by('dl_page') + ')' : ''}`,
       `📦 تحميلات: ${apk}${apk ? ' (' + by('apk') + ')' : ''} • 🤖 ملفات من البوت: ${botf}`,
       `📲 تثبيتات جديدة: ${inst} • 👤 حسابات جديدة: ${acc}`,
+      (() => { const x = this.evSum('rl_block', days), e = this.evSum('bot_err', days); return x + e ? `🚦 طلبات مشبوهة مُنعت: ${x} • أخطاء البوت: ${e}` : ''; })(),
       (() => { const d = this.evSumSub('upd_fix', 'done', days), r = this.evSumSub('upd_fix', 'restart', days); return d + r ? `🩹 تحديثات عالقة أُصلحت تلقائياً: ${d + r} (أكمل ${d} • أعاد التنزيل ${r})` : ''; })(),
       `🔻 التحويل: ${page} زيارة ← ${apk + botf} تحميل ← ${inst} تثبيت ← ${acc} حساب`,
       `📣 القناة: ${subsNow} مشترك${subsThen != null ? ` (${subsNow - subsThen >= 0 ? '+' : ''}${subsNow - subsThen})` : ''} • منشورات: ${posts}`,
@@ -6025,6 +6081,14 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     this.run(`DELETE FROM flags WHERE email=?`, me.email);
     this.run(`DELETE FROM fixes WHERE email=?`, me.email);
     this.run(`DELETE FROM link_reports WHERE email=?`, me.email);
+    // 4.2.6: ربط تيليغرام وما سُجّل منه
+    for (const r of this.q(`SELECT tg_id FROM tg_links WHERE email=?`, me.email)) this.run(`DELETE FROM bot_apps WHERE tg_id=?`, r.tg_id);
+    this.run(`DELETE FROM tg_links WHERE email=?`, me.email);
+    this.run(`DELETE FROM tg_link_req WHERE email=?`, me.email);
+    this.run(`CREATE TABLE IF NOT EXISTS apply_by (job_id INTEGER, email TEXT, at INTEGER, PRIMARY KEY(job_id, email))`);
+    this.run(`DELETE FROM apply_by WHERE email=?`, me.email);
+    const tgm = me.email.match(/^tg(\d+)@telegram\.user$/);
+    if (tgm) for (const t of ['bot_apps', 'bot_q', 'bot_subs']) this.run(`DELETE FROM ${t} WHERE tg_id=?`, tgm[1]);
     this.run(`UPDATE jobs SET shared_by='deleted' WHERE shared_by=?`, me.email);
     this.run(`UPDATE jobs SET edited_by='deleted' WHERE edited_by=?`, me.email);
     this.run(`UPDATE sources SET added_by='deleted' WHERE added_by=?`, me.email);
@@ -6098,30 +6162,50 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     // 3.9: كل الجداول (الجديدة تدخل تلقائياً)
     const names = this.q(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`).map(r => r.name);
     const tables = {};
-    for (const t of names) tables[t] = this.q(`SELECT * FROM ${t}`);
+    // 4.2.6: رموز الدخول لا تدخل النسخة (تبقى الحالية كما هي عند الاسترجاع)
+    for (const t of names) if (!['sessions', 'tg_login', 'tg_link_req'].includes(t)) tables[t] = this.q(`SELECT * FROM ${t}`);
+    // جلسات حسابات تيليغرام مفاتيح دخول كاملة: لا تخرج من الخادم أبداً
+    if (tables.tg_secret) tables.tg_secret = tables.tg_secret.filter(r => !/^(session|login)/.test(String(r.k)));
     return json({ exported_at: Date.now(), version: VERSION, tables });
   }
 
-  restoreBackup(b) {
-    const tables = b && b.tables;
+  /** 4.2.6: فحص كامل أولاً ثم استبدال داخل معاملة واحدة: إما يكتمل كل شيء أو لا يتغيّر شيء.
+   *  ?dry=1 فحص بلا تغيير • ?only=jobs,accounts جداول محددة • ?force=1 تجاوز حد الكتابات اليومي (للخطة المدفوعة) */
+  restoreBackup(b, sp) {
+    const tables = b && b.tables, arg = k => (sp && sp.get(k)) || '';
     if (!tables || typeof tables !== 'object') throw new HttpErr(400, 'ملف نسخة احتياطية غير صالح');
+    const only = arg('only').split(',').map(x => x.trim()).filter(Boolean);
     const allowed = this.q(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`).map(r => r.name);
-    const counts = {};
+    const badOnly = only.filter(t => !allowed.includes(t) || !Array.isArray(tables[t]));
+    if (badOnly.length) throw new HttpErr(400, 'جداول غير موجودة: ' + badOnly.join('، '));
+    const plan = [], counts = {}, ignored = {}; let writes = 0;
     for (const t of allowed) {
       const rows = tables[t];
-      if (!Array.isArray(rows)) continue;
-      this.run(`DELETE FROM ${t}`);
-      let n = 0;
+      if (!Array.isArray(rows) || (only.length && !only.includes(t))) continue;
+      const known = new Set(this.q(`PRAGMA table_info(${t})`).map(c => c.name));
       for (const r of rows) {
-        const cols = Object.keys(r);
-        if (!cols.length) continue;
-        const qs = cols.map(() => '?').join(',');
-        this.run(`INSERT OR REPLACE INTO ${t}(${cols.join(',')}) VALUES(${qs})`, ...cols.map(c => r[c]));
-        n++;
+        if (!r || typeof r !== 'object' || Array.isArray(r)) throw new HttpErr(400, `صف غير صالح في ${t} — لم يتغيّر شيء`);
+        for (const c of Object.keys(r)) if (!known.has(c)) (ignored[t] = ignored[t] || new Set()).add(c);
       }
-      counts[t] = n;
+      const idx = this.q(`PRAGMA index_list(${t})`).length;
+      writes += rows.length * (1 + idx) + (this.one(`SELECT COUNT(*) n FROM ${t}`) || {}).n;
+      counts[t] = rows.length; plan.push([t, rows, known]);
     }
-    return json({ ok: true, restored: counts });
+    if (!plan.length) throw new HttpErr(400, 'لا يوجد في الملف أي جدول معروف — لم يتغيّر شيء');
+    const ign = Object.fromEntries(Object.entries(ignored).map(([t, x]) => [t, [...x]]));
+    if (arg('dry') === '1') return json({ ok: true, dry: true, tables: counts, writes, ignored: ign });
+    if (writes > 60000 && arg('force') !== '1') throw new HttpErr(400, `الاسترجاع يحتاج نحو ${writes} كتابة والحد المجاني 100 ألف يومياً — استعمل ?only= لاسترجاع جداول محددة على أيام. لم يتغيّر شيء`);
+    this.ctx.storage.transactionSync(() => {
+      for (const [t, rows, known] of plan) {
+        this.run(t === 'tg_secret' ? `DELETE FROM tg_secret WHERE k NOT LIKE 'session%' AND k NOT LIKE 'login%'` : `DELETE FROM ${t}`);
+        for (const r of rows) {
+          const cols = Object.keys(r).filter(c => known.has(c));
+          if (cols.length) this.run(`INSERT OR REPLACE INTO ${t}(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')})`, ...cols.map(c => r[c]));
+        }
+      }
+    });
+    for (const k of ['_mk', '_sl', '_su', '_cmap', '_tm', '_slc', '_sc']) this[k] = null;
+    return json({ ok: true, restored: counts, writes, ignored: ign });
   }
 
   // ===== صفحة ويب لكل وظيفة (للمشاركة على واتساب/تيليغرام) =====

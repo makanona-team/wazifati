@@ -568,12 +568,12 @@ function wrx(list) {
   });
   return parts.length ? new RegExp(parts.join('|'), 'i') : /$^/;
 }
-const MOD_BLOCK = wrx(['خمر', 'خمور', 'مشروبات روحيه', 'مشروبات كحوليه', 'كحوليات', 'نبيذ', 'بيره', 'بار', 'ملهي', 'ملاهي', 'ملهي ليلي', 'كباريه', 'ديسكو', 'نايت كلوب', 'night club', 'nightclub', 'bartender', 'بارمان', 'barman', 'liquor', 'wine',
+const MOD_BLOCK = wrx(['خمر', 'خمور', 'مشروبات روحيه', 'مشروبات كحوليه', 'كحوليات', 'نبيذ', 'بيره', 'ملهي', 'ملهي ليلي', 'ملاهي ليليه', 'كباريه', 'ديسكو', 'نايت كلوب', 'night club', 'nightclub', 'bartender', 'بارمان', 'barman', 'liquor', 'wine',
   'قمار', 'كازينو', 'مراهنات', 'رهانات', 'مراهنه', 'betting', 'casino', 'poker', 'بوكر', 'روليت',
   'escort', 'اسكورت', 'webcam', 'ويب كام', 'onlyfans', 'بنات ليل', 'فتيات ليل',
   'تزوير', 'مزوره', 'مزور', 'شهادات مزوره', 'جوازات مزوره', 'وثائق مزوره', 'تهريب', 'مهرب', 'مهربين',
   'تسويق شبكي', 'التسويق الهرمي', 'هرمي', 'qnet', 'كيونت', 'كيو نت']);
-const MOD_REVIEW = wrx(['كحول', 'يانصيب', 'مساج', 'تدليك', 'تعارف', 'دردشه', 'محادثات', 'بث مباشر', 'مضيفه بث', 'عارضه ازياء', 'عارضات ازياء', 'عارضه', 'عارضات', 'fashion model', 'fashion models', 'مضيفات بث', 'مخدرات', 'حشيش', 'كبتاغون', 'كبتاجون', 'مرافقه', 'سهرات', 'حفلات ليليه', 'طايفي', 'طايفيه', 'روافض', 'نصيري', 'نصيريه']);
+const MOD_REVIEW = wrx(['بار', 'ملاهي', 'كحول', 'يانصيب', 'مساج', 'تدليك', 'تعارف', 'دردشه', 'محادثات', 'بث مباشر', 'مضيفه بث', 'عارضه ازياء', 'عارضات ازياء', 'عارضه', 'عارضات', 'fashion model', 'fashion models', 'مضيفات بث', 'مخدرات', 'حشيش', 'كبتاغون', 'كبتاجون', 'مرافقه', 'سهرات', 'حفلات ليليه', 'طايفي', 'طايفيه', 'روافض', 'نصيري', 'نصيريه']);
 // 3.9.6: الديني = منشور يتحدث عن الطوائف والأديان والمذاهب، لا كلمة عابرة.
 // مسميات وظائف دينية صريحة (عبارات كاملة، لا «إمام» وحدها التي تعني «أمام»، ولا «جامع» التي تطابق «جامعي»)
 const RELIGIOUS_JOB = wrx(['امام مسجد', 'امام وخطيب', 'امام جامع', 'خطيب جمعه', 'خطيب مسجد', 'موذن', 'موذن مسجد', 'محفظ قران', 'محفظه قران', 'محفظ للقران', 'تحفيظ القران', 'حلقات تحفيظ', 'معلم قران', 'معلمه قران', 'مدرس قران', 'معلم تربيه اسلاميه', 'معلمه تربيه اسلاميه', 'مدرس تربيه اسلاميه', 'مدرس تربيه دينيه', 'معلم تربيه دينيه', 'مدرس شريعه', 'معلم شريعه', 'داعيه اسلامي', 'الدعوه الاسلاميه', 'خادم كنيسه', 'راعي كنيسه', 'شماس', 'قس', 'كاهن', 'مبشر', 'تبشير', 'مرتل كنيسه', 'خادم مسجد', 'حوزه علميه', 'حسينيه']);
@@ -611,16 +611,18 @@ export function formalOrg(text, c = {}) {
  */
 export function moderate(text, c = {}, opts = {}) {
   const raw = String(text || '');
-  const n = ' ' + norm(raw).replace(/\s+/g, ' ') + ' ';
+  // 4.2.6: «10 بار» وحدة ضغط، و«مدينة ملاهي/ألعاب أطفال» ليست ملهى ← لا تُحتسب
+  const n = (' ' + norm(raw).replace(/\s+/g, ' ') + ' ').replace(/([\d٠-٩]|ضغط|ضغوط)\s*بار(?=[\s.,،)])/g, '$1 ').replace(/(مدينه|مدن|العاب)\s+(ال)?ملاهي(?=[\s.,،)])/g, '$1 ');
   const head = ' ' + norm(String(c.title || '') + ' ' + raw.slice(0, 400)).replace(/\s+/g, ' ') + ' ';
   const why = [];
   const kw = opts.kw || {};
   const kb = (kw.block || []).length ? wrx(kw.block) : null, kr = (kw.review || []).length ? wrx(kw.review) : null;
   // 4.2.5: kw.allow = كلمات مدمجة أوقفها الأدمن (استثناءات) ← لا تُحتسب
-  const allow = new Set((kw.allow || []).map(w => norm(String(w)).trim()).filter(Boolean));
+  // 4.2.6: مطابقة الكلمة كاملة (مع «ال» واللواحق) لا جزءاً منها: استثناء «بار» لا يمرّر «بارمان»
+  const allowRx = (kw.allow || []).map(w => norm(String(w)).trim()).filter(Boolean).map(w => new RegExp('^(?:' + wrx([w]).source + ')$', 'i'));
   const hit = (re, s) => {
     const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
-    for (const m of s.matchAll(g)) { const w = m[0].replace(/^[^\p{L}\p{N}]+/u, '').trim(); if (!allow.size || ![...allow].some(a => w === a || w.endsWith(a) || w.includes(' ' + a) || w.startsWith(a))) return w; }
+    for (const m of s.matchAll(g)) { const w = m[0].replace(/^[^\p{L}\p{N}]+/u, '').trim(); if (!allowRx.some(a => a.test(w))) return w; }
     return '';
   };
   let level = 0, h;
@@ -664,6 +666,8 @@ export function badTitle(t) {
   if (n.length < 3) return true;
   if (/^[\d\s]+$/.test(n)) return true;
   if (SECTION_TITLE.test(n)) return true;
+  // 4.2.6: بند من الشروط أو سطر موعد ليس مسمى وظيفياً («6. على السائق أن يلتزم…»، «Registration deadline: …»)
+  if (/^(\d+ )?(يشترط|يجب|يتوجب|يلتزم|ينبغي|علي (ال)?\S+ (ان|الالتزام|تقديم)|(registration|application|submission|closing) (deadline|date)|deadline|last date|اخر موعد|الموعد النهايي|تاريخ الاغلاق)(\s|$)/.test(n)) return true;
   if (GOVS.some(g => n === norm(g.name) || n === norm(g.name).replace(/^ال/, ''))) return true;
   if (/^(سوريا|سوريه|syria|ريف|مدينه|محافظه)\s*\S{0,12}$/.test(n) && n.split(' ').length <= 2) return true;
   return false;

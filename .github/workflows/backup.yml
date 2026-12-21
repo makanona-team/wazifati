@@ -8,7 +8,8 @@ name: نسخ احتياطي مشفّر (Backup)
 # 2) فكّ التشفير والضغط على حاسوبك:
 #    openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in wazifati-backup-YYYY-MM-DD.json.gz.enc -out backup.json.gz
 #    gunzip backup.json.gz
-# 3) أرسلها للخادم عبر مسار الاسترجاع المحمي بمفتاح INGEST_KEY:
+# 3) افحصها أولاً بلا أي تغيير (?dry=1) ثم استرجع. إن تجاوزت حد الكتابات اليومي استرجع جداول محددة: ?only=accounts,jobs
+#    curl -X POST -H "Content-Type: application/json" -H "X-Key: $WZ_KEY" --data-binary @backup.json "$WZ_API/admin/restore?dry=1"
 #    curl -X POST -H "Content-Type: application/json" -H "X-Key: $WZ_KEY" --data-binary @backup.json "$WZ_API/admin/restore"
 
 on:
@@ -50,6 +51,7 @@ jobs:
           echo "Exported compressed size: $SIZE bytes"
           if [ "$SIZE" -lt 40 ]; then echo "::error::الملف المصدّر فارغ أو غير صالح"; exit 1; fi
           ENC_PASS="${BACKUP_PASS:-$SIGN_PASS}"
+          if [ -n "$BACKUP_PASS" ]; then PW='كلمة مرور مستقلة ✅'; else PW='⚠️ كلمة مرور التوقيع نفسها (أضف السر BACKUP_PASS)'; fi
           export ENC_PASS
           openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in backup.json.gz -out "$OUT" -pass env:ENC_PASS
           rm -f backup.json.gz
@@ -58,6 +60,7 @@ jobs:
           MSG="🗄 نسخة احتياطية يومية ✅ $DATE
           الحجم المضغوط: $((SIZE / 1024)) KB • الجداول: $NT • الصفوف: $NR
           الأكبر: $(echo "$SUM" | cut -d' ' -f3-)
+          التشفير: $PW
           محفوظة مشفّرة 30 يوماً في GitHub Actions."
           python3 -c "import json,sys;print(json.dumps({'text':sys.argv[1]}))" "$(echo "$MSG" | sed 's/^ *//')" > note.json
           curl -fsS -X POST -H "X-Key: $WZ_KEY" -H 'Content-Type: application/json' --data-binary @note.json "$WZ_API/tg/notify" > /dev/null || echo "تعذّر إرسال الملخص"

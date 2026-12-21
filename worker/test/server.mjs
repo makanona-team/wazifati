@@ -1,0 +1,121 @@
+// 4.2.6: اختبارات الخادم على قاعدة وهمية في الذاكرة: node worker/test/server.mjs — تفشل النشر إن رجع خطأ قديم
+import { DatabaseSync } from 'node:sqlite';
+import { Db } from '../src/index.js';
+import { moderate, badTitle, classify } from '../src/classify.js';
+
+let bad = 0;
+const ok = (name, cond, got) => { if (cond) console.log('✅ ' + name); else { bad++; console.log('❌ ' + name + ' ← ' + JSON.stringify(got)); } };
+let sent = [];
+globalThis.fetch = async (u, o) => { sent.push({ m: String(u).split('/').pop(), b: o && o.body ? JSON.parse(o.body) : {} }); return new Response('{"ok":true,"result":{}}'); };
+
+async function make() {
+  const db = new DatabaseSync(':memory:');
+  const sql = { exec(q, ...b) { const st = db.prepare(q), rd = /^\s*(SELECT|WITH|PRAGMA)/i.test(q); const r = rd ? st.all(...b) : (st.run(...b), []); return { toArray: () => r, one: () => r[0], rowsRead: r.length, rowsWritten: rd ? 0 : 1 }; } };
+  const storage = { sql, setAlarm() {}, getAlarm() { return null; }, transactionSync(f) { db.exec('BEGIN'); try { const r = f(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } } };
+  const D = new Db({ storage, blockConcurrencyWhile: f => f(), waitUntil: p => p }, { INGEST_KEY: 'k', TG_BOT_TOKEN: 'x', TG_CHAT_ID: '1' });
+  await new Promise(r => setTimeout(r, 30));
+  const call = async (p, b, h = {}) => { const r = await D.fetch(new Request('https://x' + p, b === undefined ? { headers: h } : { method: 'POST', body: JSON.stringify(b), headers: h })); const t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch (_) { /* */ } return { st: r.status, j }; };
+  const user = (e, tok) => { D.run(`INSERT INTO accounts(email,name,role,status,created) VALUES(?,'U','user','active',1)`, e); D.run(`INSERT INTO sessions(token,email,created) VALUES(?,?,1)`, tok, e); };
+  const n = (q, ...a) => D.one(q, ...a).n;
+  return { D, call, user, n };
+}
+const K = { 'X-Key': 'k' };
+
+// ===== الفلتر =====
+const lvl = (t, allow) => moderate(t, {}, { kw: { allow: allow || [] } }).level;
+ok('بارمان محجوب', lvl('مطلوب بارمان في مطعم') === 2);
+ok('استثناء «بار» لا يمرّر «بارمان»', lvl('مطلوب بارمان في مطعم', ['بار']) === 2);
+ok('استثناء «مهر» لا يمرّر «مهرب»', lvl('مطلوب مهرب بضائع', ['مهر']) === 2);
+ok('استثناء «محادثات» يشمل «المحادثات»', lvl('للرد على المحادثات يوميا', ['محادثات']) === 0);
+ok('«10 بار» ضغط لا يُحجب', lvl('تركيب اجهزة قياس الضغط 10 بار') === 0);
+ok('«مدينة ملاهي» لا تُحجب', lvl('مشغل العاب في مدينة ملاهي للاطفال') === 0);
+ok('«بار فندق» للمراجعة لا الحجب', lvl('نادل للعمل في بار فندق') === 1);
+ok('«ملهى ليلي» محجوب', lvl('للعمل في ملهى ليلي') === 2);
+ok('model لا يوقف الإعلان', lvl('new operating model for the program') === 0);
+
+// ===== العناوين =====
+for (const t of ['6. على السائق أن يلتزم قواعد الأمن والسلامة', '7. يشترط أن يكون لدى مالك المركبة حساب بنك', 'Registration deadline: 17 December 2026']) ok('ليس مسمى: ' + t.slice(0, 28), badTitle(t));
+for (const t of ['سائق', 'محاسب أول', 'علي بابا للتجارة - محاسب', 'Protection Officer', 'مسؤول التزام']) ok('مسمى صحيح: ' + t, !badTitle(t));
+{ const c = classify('6. على السائق أن يلتزم قواعد الأمن والسلامة\nمطلوب سائق شاحنة في حماة بخبرة سنتين للعمل مع منظمة'); ok('العنوان ينتقل للسطر الصحيح', c.title.includes('سائق شاحنة'), c.title); }
+
+// ===== الطلبات المجهولة =====
+{
+  const { D, call, user, n } = await make();
+  D.run(`INSERT INTO jobs(k1,k2,url,title,created,doubt,hidden) VALUES('a','b','u','t',?,1,0)`, Date.now());
+  for (let i = 0; i < 5; i++) await call('/client/ev', { k: 'apply', id: 1 });
+  ok('طلبات مجهولة لا تزيل «مشكوك»', D.one('SELECT doubt FROM jobs').doubt === 1);
+  for (let i = 0; i < 3; i++) { user(`u${i}@x`, 't' + i); await call('/client/ev', { k: 'apply', id: 1 }, { Authorization: 'Bearer t0' }); }
+  ok('حساب واحد 3 مرات لا يكفي', D.one('SELECT doubt FROM jobs').doubt === 1);
+  for (let i = 0; i < 3; i++) await call('/client/ev', { k: 'apply', id: 1 }, { Authorization: 'Bearer t' + i });
+  ok('3 حسابات مختلفة تكفي', D.one('SELECT doubt FROM jobs').doubt === 0);
+  for (let i = 0; i < 400; i++) await call('/client/ping', { installId: 'fake-install-' + i }, { 'CF-Connecting-IP': '9.9.9.9' });
+  ok('حد التسجيلات من عنوان واحد', n('SELECT COUNT(*) n FROM installs') === 150, n('SELECT COUNT(*) n FROM installs'));
+  await call('/client/ping', { installId: 'real-install-1' }, { 'CF-Connecting-IP': '8.8.8.8' });
+  ok('عنوان آخر لا يتأثر', n(`SELECT COUNT(*) n FROM installs WHERE install_id='real-install-1'`) === 1);
+  sent = [];
+  for (let i = 0; i < 20; i++) await call('/client/report', { kind: 'crash', msg: 'boom ' + i, ver: '9' });
+  ok('20 بلاغاً مزيفاً ← 6 رسائل كحد أقصى', sent.filter(x => x.m === 'sendMessage').length <= 6 && sent.length > 0, sent.length);
+  ok('مفتاح الجالب لا يُحدّ', (await Promise.all(Array.from({ length: 300 }, () => call('/tg/libstats', undefined, K)))).every(r => r.st === 200));
+}
+// ===== النسخ والاسترجاع =====
+{
+  const { D, call, user, n } = await make();
+  for (let i = 1; i <= 5; i++) D.run(`INSERT INTO jobs(k1,k2,url,title,created) VALUES(?,?,?,?,?)`, 'a' + i, 'b' + i, 'u' + i, 't' + i, Date.now());
+  user('u@x', 'tok'); D.run(`INSERT INTO tg_secret(k,v,at) VALUES('session','SECRET',1),('lib','{}',1)`);
+  const bk = (await call('/admin/backup', undefined, K)).j;
+  ok('النسخة بلا رموز دخول ولا جلسات تيليغرام', !bk.tables.sessions && !JSON.stringify(bk).includes('SECRET') && bk.tables.jobs.length === 5);
+  ok('النسخة محمية بالمفتاح', (await call('/admin/backup')).st === 401);
+  const broken = structuredClone(bk); broken.tables.jobs[2] = null;
+  let r = await call('/admin/restore', broken, K);
+  ok('ملف تالف لا يغيّر شيئاً', r.st === 400 && n('SELECT COUNT(*) n FROM jobs') === 5, r);
+  const nested = structuredClone(bk); nested.tables.jobs[3].title = { x: 1 };
+  r = await call('/admin/restore', nested, K);
+  ok('خطأ في منتصف الكتابة يُلغى كله', r.st === 500 && n('SELECT COUNT(*) n FROM jobs') === 5, r);
+  D.run('DELETE FROM jobs WHERE id>2');
+  r = await call('/admin/restore?dry=1', bk, K);
+  ok('الفحص لا يغيّر', r.j.dry && n('SELECT COUNT(*) n FROM jobs') === 2, r);
+  bk.tables.jobs[0].old_col = 1;
+  r = await call('/admin/restore', bk, K);
+  ok('الاسترجاع يعيد الكل ويذكر العمود المجهول', r.st === 200 && n('SELECT COUNT(*) n FROM jobs') === 5 && r.j.ignored.jobs[0] === 'old_col', r);
+  ok('الجلسات الحالية تبقى', n('SELECT COUNT(*) n FROM sessions') === 1 && D.one(`SELECT v FROM tg_secret WHERE k='session'`).v === 'SECRET');
+  const big = { tables: { jobs: Array.from({ length: 30000 }, (_, i) => ({ id: i + 1, title: 'x' })) } };
+  r = await call('/admin/restore', big, K);
+  ok('ما يتجاوز حد الكتابات يُرفض بلا تغيير', r.st === 400 && n('SELECT COUNT(*) n FROM jobs') === 5, r);
+}
+// ===== الحساب، المصادر، البوت =====
+{
+  const { D, call, user, n } = await make();
+  user('tg55@telegram.user', 'tok');
+  D.run(`INSERT INTO tg_links(tg_id,email,at) VALUES('55','tg55@telegram.user',1)`); D.run(`INSERT INTO bot_apps(tg_id,apps,upd) VALUES('55','{}',1),('77','{}',1)`); D.run(`INSERT INTO bot_subs(tg_id,name) VALUES('55','U'),('77','V')`);
+  await call('/account/delete', { confirm: 'delete' }, { Authorization: 'Bearer tok' });
+  ok('حذف الحساب يحذف ربط تيليغرام فقط له', n('SELECT COUNT(*) n FROM tg_links') === 0 && n('SELECT COUNT(*) n FROM bot_apps') === 1 && n('SELECT COUNT(*) n FROM bot_subs') === 1);
+  ok('اسم قناة أخرى لا يظهر', D.jobRow({ id: 9, url: 'https://t.me/other/5', src: 'وظائف سوريا الحرة' }).src === '📡 تيليغرام');
+  ok('رابط المصدر يظهر كاسم موقع', D.jobRow({ id: 9, url: 'https://www.job.sy/x', src: 'https://www.job.sy/index.php' }).src === 'job.sy');
+  sent = []; D.botMessage = async () => { throw new Error('test-crash'); };
+  const h = { 'X-Telegram-Bot-Api-Secret-Token': await D.tgSecret() };
+  const r = await call('/tg/webhook', { message: { chat: { id: 5, type: 'private' }, from: { id: 5 }, text: 'x' } }, h);
+  ok('خطأ البوت يُسجَّل ويُردّ على المستخدم', r.st === 200 && n(`SELECT COUNT(*) n FROM client_reports WHERE msg LIKE '%test-crash%'`) === 1 && sent.some(x => x.b.chat_id === 5), sent);
+}
+// ===== إعادة فحص القديم =====
+{
+  const { D, n } = await make();
+  const add = (id, title, text, hidden, mod, edited) => D.run(`INSERT INTO jobs(id,k1,k2,url,title,text,created,hidden,mod,edited_at,kind) VALUES(?,?,?,?,?,?,?,?,?,?,'job')`, id, 'k' + id, 'm' + id, 'u' + id, title, text, Date.now(), hidden, mod, edited || 0);
+  add(1, 'فني قياس', 'مطلوب فني قياس لتركيب أجهزة ضغط 10 بار في حلب لدى شركة هندسية بدوام كامل', 6, 2);
+  add(2, 'نادل', 'مطلوب نادل للعمل في بار فندق بدمشق بدوام كامل وراتب جيد', 6, 2);
+  add(3, 'بارمان', 'مطلوب بارمان للعمل في مطعم بدمشق بدوام كامل', 6, 2);
+  add(4, 'سائق', 'مطلوب سائق ومقياس ضغط 10 بار رفضه الأدمن يدويا للعمل في حلب', 6, 2);
+  D.run(`INSERT INTO chan_review(job_id,state,contact,at) VALUES(4,2,'',1)`);
+  add(5, '6. على السائق أن يلتزم قواعد الأمن', '6. على السائق أن يلتزم قواعد الأمن\nمطلوب سائق شاحنة في حماة بخبرة سنتين للعمل مع منظمة', 0, 0);
+  add(6, '7. يشترط عنوان عدّله الأدمن', '7. يشترط كذا\nمطلوب محاسب في حلب', 0, 0, 5);
+  D.ingest({ jobs: [], posts: [], items: [] });
+  const h = id => D.one(`SELECT hidden, title FROM jobs WHERE id=?`, id);
+  ok('إفراج عن المحجوب خطأً', h(1).hidden === 0, h(1));
+  ok('المشكوك يصل للمراجعة', h(2).hidden === 5 && n('SELECT COUNT(*) n FROM chan_review WHERE job_id=2 AND state=0') === 1, h(2));
+  ok('المحجوب فعلاً يبقى', h(3).hidden === 6);
+  ok('رفضك اليدوي يبقى', h(4).hidden === 6);
+  ok('العنوان القديم يُصلح', h(5).title.includes('سائق شاحنة'), h(5));
+  ok('عنوان عدّلته أنت لا يُمس', h(6).title.startsWith('7. يشترط'), h(6));
+}
+if (bad) { console.log(`\n${bad} حالة فشلت`); process.exit(1); }
+console.log('\nاختبارات الخادم كلها ناجحة');
+process.exit(0);
