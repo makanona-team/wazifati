@@ -5,7 +5,7 @@ import { titleSpecs, bodySpecs, classify, dupKeys, LABELS, jobScore, tenderInfo,
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.2.4';
+const VERSION = '4.2.5';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -1422,10 +1422,12 @@ export class Db {
       text = `⛔ المحجوب بالفلتر (آخر 10)\n\n` + (rows.map((r, i) => `${i + 1}. ${String(r.title).slice(0, 60)}${r.org ? ' — ' + String(r.org).slice(0, 25) : ''}\n   ${String(r.mod_why || '').slice(0, 120)} • ${r.src || ''}\n   ${SITE}/j/${r.id}`).join('\n') || 'لا يوجد.') + (arg === 'r' ? '\n\n↩ أُظهرت الفرصة.' : '');
       kb = [...rows.map((r, i) => [{ text: `${i + 1}) ↩ إظهار`, callback_data: 'mb:r:' + r.id }]), [{ text: '🛡 الفلتر', callback_data: 'mf' }], back];
     } else if (k === 'mk') {
-      if (arg === 'add') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'mk_wait_' + chat, String(Date.now())); text = '✍️ أرسل الكلمات، كل كلمة في سطر:\n+كلمة ← تُحجب تلقائياً\n?كلمة ← تذهب لمراجعتك\n-كلمة ← تُحذف من القائمة\n\nمثال:\n+شيشة\n?نادي ليلي\n-مساج'; kb = [[{ text: 'إلغاء', callback_data: 'mk' }]]; return this.botShow(chat, mid, text, kb); }
+      if (arg === 'add') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'mk_wait_' + chat, String(Date.now())); text = '✍️ أرسل الكلمات، كل كلمة في سطر:\n+كلمة ← تُحجب تلقائياً\n?كلمة ← تذهب لمراجعتك\n!كلمة ← ✏️ استثناء: أوقف كلمة من القائمة المدمجة\n-كلمة ← تُحذف من قائمتك (وتُلغي الاستثناء)\n\nمثال:\n+شيشة\n?نادي ليلي\n!محادثات\n-مساج'; kb = [[{ text: 'إلغاء', callback_data: 'mk' }]]; return this.botShow(chat, mid, text, kb); }
       const kw = this.modKw();
-      text = `🚫 كلماتك الإضافية للفلتر\n(تُضاف إلى القائمة الأساسية المدمجة)\n\n⛔ للحجب: ${(kw.block || []).join('، ') || '—'}\n\n⏳ للمراجعة: ${(kw.review || []).join('، ') || '—'}`;
-      kb = [[{ text: '✍️ إضافة / حذف', callback_data: 'mk:add' }], [{ text: '🛡 الفلتر', callback_data: 'mf' }], back];
+      const ws = this.evBy('mod_word', 7), ok = Object.fromEntries(this.evBy('mod_word_ok', 7).map(x => [x.v, x.n]));
+      text = `🚫 كلماتك الإضافية للفلتر\n(تُضاف إلى القائمة الأساسية المدمجة)\n\n⛔ للحجب: ${(kw.block || []).join('، ') || '—'}\n\n⏳ للمراجعة: ${(kw.review || []).join('، ') || '—'}\n\n✏️ استثناءات (كلمات مدمجة أوقفتَها): ${(kw.allow || []).join('، ') || '—'}` +
+        `\n\n📊 الكلمات التي أوقفت إعلانات — آخر 7 أيام:\n` + (ws.length ? ws.slice(0, 12).map(x => `• ${x.v}: أوقفت ${x.n}${ok[x.v] ? ' • وافقتَ على ' + ok[x.v] : ''}${ok[x.v] && ok[x.v] >= x.n * 0.7 && x.n >= 3 ? ' ⚠️ غالباً إيقاف خاطئ — فكّر باستثنائها' : ''}`).join('\n') : 'لا شيء.');
+      kb = [[{ text: '✍️ إضافة / حذف / ✏️ استثناءات', callback_data: 'mk:add' }], [{ text: '🛡 الفلتر', callback_data: 'mf' }], back];
     } else if (k === 'rl') {
       if (arg === 't' && ad.owner) this.run(`UPDATE sources SET relok=1-COALESCE(relok,0) WHERE id=?`, +v.split(':')[2]);
       const page = Math.max(0, +v.split(':')[3] || 0);
@@ -2188,6 +2190,7 @@ export class Db {
     if (xk.length) { const jid0 = (this.one(`SELECT id FROM jobs WHERE k1=? ORDER BY id DESC`, k1) || {}).id; if (jid0) for (const k of xk) this.run(`INSERT OR IGNORE INTO job_keys(k,job_id,at) VALUES(?,?,?)`, k, jid0, now); }
     if (hid) {
       this.evAdd(hid === 6 ? 'mod_block' : 'mod_hold', mo.female ? 'female' : mo.religious ? 'religious' : 'words');
+      for (const w of mo.why) { const mw = String(w).match(/^كلمة تحتاج مراجعة: (.+)$/); if (mw) this.evAdd('mod_word', mw[1].slice(0, 30)); }
       if (hid === 5) {
         const jid = (this.one(`SELECT id FROM jobs WHERE k1=? ORDER BY id DESC`, k1) || {}).id;
         if (jid) this.run(`INSERT OR IGNORE INTO chan_review(job_id,state,contact,at) VALUES(?,0,?,?)`, jid, '🛡 ' + mo.why.join(' • ').slice(0, 250), now);
@@ -2371,7 +2374,7 @@ export class Db {
       }
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('promo_fix','6')`);
     }
-    if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '2') {   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
+    if (!this._mfix && (this.one(`SELECT v FROM meta WHERE k='mod_fix'`) || {}).v !== '3') {   // 4.2.5: '3' بعد حذف model/موديل   // 3.9.6: إعادة فحص المحجوز بالقاموس الجديد والإفراج عمّا حُجز خطأً
       this._mfix = true;
       const now = Date.now(); let freed = 0;
       for (const r of this.q(`SELECT * FROM jobs WHERE hidden IN (5,6) AND mod>0 AND created > ?`, now - 30 * DAY)) {
@@ -2388,7 +2391,7 @@ export class Db {
         const mo = moderate(String(r.text || ''), { title: r.title }, { learn: 1, kw: this.modKw(), relok: false });
         if (!mo.level) this.run(`UPDATE learn SET hidden=0, mod_why=? WHERE id=?`, '', r.id);
       }
-      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('mod_fix','2')`);
+      this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('mod_fix','3')`);
       if (freed) this.ctx.waitUntil(this.notifyAdmins(`🛡 حدّثتُ قاموس الفلتر: أُفرج عن ${freed} إعلان كان محجوزاً خطأً وأُزيلت من مراجعتك.`));
     }
     if (!this._tfix && (this.one(`SELECT v FROM meta WHERE k='title_fix'`) || {}).v !== '2') {   // 3.9.1: إصلاح العناوين (أرقام وظّفني، «المسمى الوظيفي»، «الشاغر الوظيفي:»)
@@ -3942,7 +3945,7 @@ export class Db {
       +id, state, this.chanContact(j.text), Date.now(), by);
     // 3.9: إعلانات الفلتر: الموافقة تُظهرها في كل مكان، والرفض يحجبها
     const now = Date.now();
-    if (state === 1 && j.hidden === 5) this.run(`UPDATE jobs SET hidden=0, unhid=?, updated=? WHERE id=?`, now, now, +id);
+    if (state === 1 && j.hidden === 5) { this.run(`UPDATE jobs SET hidden=0, unhid=?, updated=? WHERE id=?`, now, now, +id); const mw = String((this.one(`SELECT mod_why FROM jobs WHERE id=?`, +id) || {}).mod_why || '').match(/كلمة تحتاج مراجعة: ([^•]+)/); if (mw) this.evAdd('mod_word_ok', mw[1].trim().slice(0, 30)); }
     if (state === 2 && j.hidden === 5) this.run(`UPDATE jobs SET hidden=6, updated=? WHERE id=?`, now, +id);
     if (state === 0 && j.hidden === 6) this.run(`UPDATE jobs SET hidden=5, updated=? WHERE id=?`, now, +id);
     if (j.sid && state === 1) this.evAdd('src_ok', String(j.sid));
@@ -4699,17 +4702,17 @@ export class Db {
       button: { text: rows.length ? '🔔 اشترك ليصلك جديد اختصاصك' : 'لا نتائج — اشترك ليصلك الجديد', start_parameter: 'inline' } });
   }
   async modKwEdit(chat, text) {
-    const kw = this.modKw(); kw.block = kw.block || []; kw.review = kw.review || [];
+    const kw = this.modKw(); kw.block = kw.block || []; kw.review = kw.review || []; kw.allow = kw.allow || [];
     const log = [];
     for (const ln of String(text).split('\n').map(x => x.trim()).filter(Boolean).slice(0, 40)) {
       const op = ln[0], w = ln.slice(1).trim().slice(0, 40);
-      if (!w || !'+?-'.includes(op)) continue;
-      kw.block = kw.block.filter(x => x !== w); kw.review = kw.review.filter(x => x !== w);
-      if (op === '+') { kw.block.push(w); log.push('⛔ ' + w); } else if (op === '?') { kw.review.push(w); log.push('⏳ ' + w); } else log.push('🗑 ' + w);
+      if (!w || !'+?-!'.includes(op)) continue;
+      kw.block = kw.block.filter(x => x !== w); kw.review = kw.review.filter(x => x !== w); kw.allow = kw.allow.filter(x => x !== w);
+      if (op === '+') { kw.block.push(w); log.push('⛔ ' + w); } else if (op === '?') { kw.review.push(w); log.push('⏳ ' + w); } else if (op === '!') { kw.allow.push(w); log.push('✏️ استثناء: ' + w); } else log.push('🗑 ' + w);
     }
     this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('mod_kw',?)`, JSON.stringify(kw));
     this._mk = null;
-    return this.tgApi('sendMessage', { chat_id: chat, text: log.length ? '✅ تم:\n' + log.join('\n') + '\n\nتُطبَّق على الإعلانات الجديدة من الآن.' : '❌ لم أفهم. ابدأ كل سطر بـ + أو ? أو -', reply_markup: { inline_keyboard: [[{ text: '🚫 الكلمات', callback_data: 'mk' }, { text: '🛡 الفلتر', callback_data: 'mf' }]] } });
+    return this.tgApi('sendMessage', { chat_id: chat, text: log.length ? '✅ تم:\n' + log.join('\n') + '\n\nتُطبَّق على الإعلانات الجديدة من الآن.' : '❌ لم أفهم. ابدأ كل سطر بـ + أو ? أو ! أو -', reply_markup: { inline_keyboard: [[{ text: '🚫 الكلمات', callback_data: 'mk' }, { text: '🛡 الفلتر', callback_data: 'mf' }]] } });
   }
 
   // ===== 3.8: حسابات قراءة متعددة تُضاف من البوت =====
