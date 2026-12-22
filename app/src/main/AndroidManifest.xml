@@ -37,6 +37,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="wazifati" android:host="job" />
+                <data android:scheme="wazifati" android:host="i" />
             </intent-filter>
         </activity>
 

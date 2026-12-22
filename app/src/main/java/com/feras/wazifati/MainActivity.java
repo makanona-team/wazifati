@@ -104,6 +104,7 @@ public class MainActivity extends Activity {
         CrashHandler.install(this);
         Sync.init(this);
         CrashHandler.sendPending(this);
+        takeVia(getIntent());
         Sync.pingInstall(this, false);
         Sync.channels(this);
         if (outdated()) { setContentView(forceScreen()); return; }
@@ -323,6 +324,35 @@ public class MainActivity extends Activity {
     }
 
     /** رابط مشاركة: wazifati://job/<id> */
+    /** 4.1.3: wazifati://i/<المصدر>/<رمز الدعوة> من صفحة التحميل ← يُحفظ ويُرسل مرة واحدة، ثم يُكمل الفتح العادي. */
+    private void takeVia(Intent i) {
+        Uri d = i == null ? null : i.getData();
+        if (d == null || !"wazifati".equals(d.getScheme()) || !"i".equals(d.getHost())) return;
+        List<String> s = d.getPathSegments();
+        i.setData(null);
+        if (s.isEmpty() || !s.get(0).matches("[\\w-]{1,20}")) return;
+        String ref = s.size() > 1 && s.get(1).matches("[a-z0-9]{4,12}") ? s.get(1) : "";
+        getSharedPreferences("w_id", MODE_PRIVATE).edit().putString("via_src", s.get(0)).putString("via_ref", ref).apply();
+    }
+
+    private void shareText(String body, String title) {
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, body), title));
+    }
+
+    /** 4.1.3: رابط دعوة خاص بالمستخدم وعدد من انضموا عبره. */
+    private void inviteDialog() {
+        Toast.makeText(this, "جارٍ تجهيز رابطك…", Toast.LENGTH_SHORT).show();
+        post("/invite", new JSONObject(), r -> {
+            if (r == null || r.optString("link").isEmpty()) return;
+            int n = r.optInt("n");
+            String msg = "أرسل رابطك لمن يبحث عن عمل. عندما يثبّت التطبيق أو يفتح البوت عبره يُحسب من دعوتك.\n\n🔗 " + r.optString("link")
+                    + "\n\n" + (n == 0 ? "لم ينضم أحد بعد — كن أول من يساعد صديقاً 🤝" : "👥 انضم عبر دعوتك: " + n);
+            new AlertDialog.Builder(this).setTitle("🎁 ادعُ صديقاً").setMessage(msg)
+                    .setPositiveButton("↗ أرسل الدعوة", (d, w) -> shareText(r.optString("text"), "ادعُ صديقاً"))
+                    .setNegativeButton("إغلاق", null).show();
+        });
+    }
+
     private void handleLink(Intent i) {
         Uri d = i == null ? null : i.getData();
         if (d == null || !"wazifati".equals(d.getScheme())) return;
@@ -354,6 +384,8 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         setIntent(i);
+        takeVia(i);
+        Sync.pingInstall(this, false);
         if (content == null) return;
         handleLink(i);
         if (i.getBooleanExtra("new", false)) { onlyNew = true; show(0); refresh(false); }
@@ -841,6 +873,9 @@ public class MainActivity extends Activity {
         Button in = button(this, "G   سجّل الدخول بحساب Google", true);
         in.setOnClickListener(v -> goLogin());
         l.addView(in, lpm(this, -1, -2, 14, 0));
+        Button sh = button(this, "↗ شارك التطبيق مع صديق", false);
+        sh.setOnClickListener(v -> shareText("💼 تبحث عن عمل في سوريا؟\nتطبيق «وظيفتي» يجمع الفرص والمناقصات حسب اختصاصك ومحافظتك، مجاناً:\n" + Api.base() + "/d/share", "شارك التطبيق"));
+        l.addView(sh, lpm(this, -1, -2, 8, 0));
         Button up = button(this, "🔄 البحث عن تحديث للتطبيق", false);
         up.setOnClickListener(v -> checkUpdate(false));
         l.addView(up, lpm(this, -1, -2, 8, 0));
@@ -1272,7 +1307,7 @@ public class MainActivity extends Activity {
         String body = j.title + (j.org.isEmpty() ? "" : "\n" + j.org) + "\n📍 " + Labels.names(Labels.GOVS, j.govs)
                     + (j.deadline.isEmpty() ? "" : "\n⏳ آخر موعد: " + j.deadline)
                     + (j.apply.isEmpty() ? "" : "\nللتقديم: " + j.apply.replace("mailto:", ""))
-                    + (j.url.startsWith("http") ? "\nالإعلان: " + j.url : "") + "\n\n🔗 " + Api.base() + "/j/" + j.id + "?c=share\n— عبر تطبيق وظيفتي\n🔔 فرص اختصاصك تصلك على تيليغرام مجاناً: t.me/wazifati_bot?start=share";
+                    + (j.url.startsWith("http") && !j.url.matches("https?://(t|telegram)\\.me/.*") ? "\nالإعلان: " + j.url : "") + "\n\n🔗 " + Api.base() + "/j/" + j.id + "?c=share\n— عبر تطبيق وظيفتي\n🔔 فرص اختصاصك تصلك على تيليغرام مجاناً: t.me/wazifati_bot?start=share";
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, body), "مشاركة الفرصة"));
     }
 
@@ -1381,7 +1416,7 @@ public class MainActivity extends Activity {
             try (java.io.FileOutputStream fo = new java.io.FileOutputStream(out)) { bm.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fo); }
             Uri uri = androidx.core.content.FileProvider.getUriForFile(this, "com.feras.wazifati.files", out);
             Intent si = new Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
-                    .putExtra(Intent.EXTRA_TEXT, "💼 فرص عمل اليوم في سوريا — التفاصيل وفرص اختصاصك: t.me/wazifati_bot?start=status")
+                    .putExtra(Intent.EXTRA_TEXT, "💼 فرص عمل اليوم في سوريا — التفاصيل وتطبيق «وظيفتي» المجاني:\n" + Api.base() + "/d/status")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(si, "شارك على حالة واتساب أو أي مكان"));
             new Thread(() -> { try { Api.post("/client/ev", jo("k", "status_share")); } catch (Throwable ignored) { } }).start();
@@ -3251,6 +3286,9 @@ public class MainActivity extends Activity {
         Button botBtn = button(this, "🔔 فرص اختصاصك تصلك على تيليغرام (البوت)", true);
         botBtn.setOnClickListener(v -> openUrl("https://t.me/wazifati_bot?start=app"));
         toolsCard.addView(botBtn);
+        Button invBtn = button(this, "🎁 ادعُ صديقاً يبحث عن عمل", false);
+        invBtn.setOnClickListener(v -> inviteDialog());
+        toolsCard.addView(invBtn, lpm(this, -1, -2, 6, 0));
         Button stBtn = button(this, "📸 شارك فرص اليوم على حالة واتساب", false);
         stBtn.setOnClickListener(v -> shareStatusImage());
         toolsCard.addView(stBtn, lpm(this, -1, -2, 6, 0));

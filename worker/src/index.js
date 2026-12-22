@@ -5,7 +5,7 @@ import { titleSpecs, bodySpecs, classify, dupKeys, LABELS, jobScore, tenderInfo,
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.2.7';
+const VERSION = '4.3';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -140,6 +140,9 @@ const CORS = {
   'Access-Control-Allow-Headers': 'Content-Type,X-Key,Authorization',
 };
 const json = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS } });
+// 4.3: أسماء مصادر الزيارات والتثبيت
+const SRC_NAMES = { ch: 'القناة', chp: 'منشورات القناة', bot: 'البوت', direct: 'مباشر', job: 'صفحات الفرص', qr: 'QR', app: 'التطبيق', wa: 'واتساب', fb: 'فيسبوك', tg: 'مجموعات تيليغرام', friend: 'دعوة صديق', share: 'مشاركة', lib: 'المكتبة', home: 'الموقع', status: 'حالة واتساب', video: 'الفيديو' };
+
 class HttpErr extends Error { constructor(st, m) { super(m); this.st = st; } }
 
 export default {
@@ -360,6 +363,12 @@ export class Db {
     this.run(`CREATE TABLE IF NOT EXISTS installs (
       install_id TEXT PRIMARY KEY, model TEXT, android_ver TEXT, app_ver TEXT,
       mode TEXT DEFAULT 'guest', rooted INTEGER DEFAULT 0, first_seen INTEGER, last_seen INTEGER)`);
+    // 4.3: الدعوات ومصدر التثبيت
+    for (const col of ['via TEXT', 'via_how TEXT']) this.tryRun(`ALTER TABLE installs ADD COLUMN ${col}`);
+    this.run(`CREATE TABLE IF NOT EXISTS invites (code TEXT PRIMARY KEY, owner TEXT UNIQUE, name TEXT, created INTEGER)`);
+    this.run(`CREATE TABLE IF NOT EXISTS inv_use (who TEXT PRIMARY KEY, code TEXT, at INTEGER)`);
+    this.run(`CREATE INDEX IF NOT EXISTS inv_use_code ON inv_use(code)`);
+    this.run(`CREATE TABLE IF NOT EXISTS dl_ref (h TEXT, src TEXT, ref TEXT, at INTEGER, PRIMARY KEY(h, src, ref))`);
     this.run(`CREATE TABLE IF NOT EXISTS deletion_reasons (id INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT, note TEXT, created INTEGER)`);
 
     if (!this.one(`SELECT v FROM meta WHERE k='seeded'`)) {
@@ -530,6 +539,8 @@ export class Db {
     const g = k => +((this.one(`SELECT v FROM meta WHERE k=?`, k) || {}).v || 0);
     const set = (k, v) => this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, k, String(v));
     const out = { frozen: !!c.frozen, stopped: !!c.stopped };
+    if (!g('bayt_off')) { this.run(`UPDATE sources SET enabled=0, auto_off=0, fail_since=NULL WHERE value LIKE '%bayt.com%'`); set('bayt_off', 1); }   // 4.3: يحجب الجلب الآلي (403 دائماً)
+    try { out.post = await this.postDaily(false); } catch (e) { this.evAdd('bot_err', 'post'); }
     if (c.frozen || c.stopped) return out;
     const seenH = g('rq_seen_h'), seenF = g('rq_seen_f'), dH = g('cron_disp_h'), dF = g('cron_disp_f');
     // الساعي: إن لم تبدأ جولة ساعية منذ 55 دقيقة
@@ -694,7 +705,7 @@ export class Db {
       if (!this.keyOk(req)) {
         if (req.method === 'POST' && p.startsWith('/client/') && this.rlHit(req, 'client', 150, 15000)) return json({ ok: true });
         if (req.method === 'POST' && (p === '/auth' || p === '/tg/login/start') && this.rlHit(req, 'login', 40, 5000)) return json({ error: 'محاولات كثيرة، انتظر 10 دقائق ثم أعد المحاولة' }, 429);
-        if (req.method === 'GET' && /^\/(j|go)\//.test(p) && this.rlHit(req, 'page', 200, 20000)) return new Response('محاولات كثيرة، أعد المحاولة بعد 10 دقائق', { status: 429, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+        if (req.method === 'GET' && /^\/(j|go|i|d|today)(\/|$)/.test(p) && this.rlHit(req, 'page', 200, 20000)) return new Response('محاولات كثيرة، أعد المحاولة بعد 10 دقائق', { status: 429, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       }
       if (req.method === 'POST' && p === '/admin/backup/send') { if (!this.keyOk(req)) return json({ error: 'غير مصرح' }, 401); return await this.sendBackup(req, url.searchParams); }   // قبل قراءة الجسم كـ JSON
       const b = req.method === 'POST' ? await body(req) : {};
@@ -725,7 +736,7 @@ export class Db {
         if (b.k === 'flt') for (const x of String(b.v || '').split(',').slice(0, 9)) if (['open', 'apply', 'clear', 'gov', 'cat', 'int', 'new', 'exp', 'shared', 'sort'].includes(x)) this.evAdd('flt', x);
         return json({ ok: true });
       }
-      if (req.method === 'POST' && p === '/client/ping') return this.clientPing(req, b);
+      if (req.method === 'POST' && p === '/client/ping') return await this.clientPing(req, b);
       { const mm2 = p.match(/^\/m\/(\d+)$/); if (req.method === 'GET' && mm2) return await this.mediaServe(+mm2[1], url.searchParams.get('i')); }
       if (req.method === 'POST' && p === '/auth') return await this.auth(b);
       if (req.method === 'POST' && p === '/tg/login/start') return await this.tgLoginStart(url);
@@ -783,7 +794,12 @@ export class Db {
         if ((m = p.match(/^\/j\/(\d+)$/))) return this.jobPage(+m[1], url.searchParams.get('c') || '');
         if ((m = p.match(/^\/go\/(\d+)\/(\d+)$/))) return this.goApply(+m[1], +m[2]);
         if (p === '/download' || p === '/dl') return await this.downloadPage(url);
-        if (p === '/apk') return await this.apkFile(url);
+        if (p === '/apk') return await this.apkFile(url, req);
+        // 4.3: روابط قصيرة: دعوة صديق /i/<رمز> • مصدر /d/<wa|fb|tg…> • فرص اليوم /today • صفحة نشر /today/share
+        if ((m = p.match(/^\/i\/([A-Za-z0-9]{4,12})$/))) { const c = this.inviteCode(m[1]); this.evAdd('invite', c ? 'open' : 'bad'); return Response.redirect(`${SITE}/download?from=friend${c ? '&ref=' + c : ''}`, 302); }
+        if ((m = p.match(/^\/d\/([a-z]{2,10})$/))) return Response.redirect(`${SITE}/download?from=${m[1]}`, 302);
+        if (p === '/today') return this.todayPage(url);
+        if (p === '/today/share') return this.todayShare(url);
         if (p === '/jobs') { const lg = this.legacy(req); if (lg) return lg.jobs; return this.jobs(url, req); }
         if (p === '/changes') return this.changes(url);
         if (p === '/announce') {
@@ -805,6 +821,7 @@ export class Db {
       }
       if (req.method === 'POST') {
         if (p === '/me') return this.saveMe(me, b);
+        if (p === '/invite') return json(this.inviteInfo(me.email, me.name));
         if (p === '/logout') { this.run(`DELETE FROM sessions WHERE token=?`, bearer(req)); return json({ ok: true }); }
         if (p === '/share') return this.share(me, b);
         if (p === '/suggest') return this.suggest(me, b);
@@ -1159,8 +1176,10 @@ export class Db {
     }
     if (text && !text.startsWith('/') && text.length >= 2) return this.botSearch(m.chat.id, text, 'j', 0, null, m.from.id);   // 3.9: بحث بأي كلمة
     const src = (text.match(/^\/start\s+([\w-]{1,20})/) || [])[1] || '';
-    if (/^\/start/.test(text)) this.evAdd('bot_start', src || 'direct');
-    return this.subStart(m, src);
+    if (/^\/start/.test(text)) this.evAdd('bot_start', src.startsWith('i_') ? 'friend' : src || 'direct');
+    const ic = src.startsWith('i_') ? this.inviteCode(src.slice(2)) : '';   // 4.3: دعوة صديق
+    if (ic && !this.subGet(String(m.from.id))) this.inviteUse('tg:' + m.from.id, ic, 'bot');
+    return this.subStart(m, src.startsWith('i_') ? 'friend' : src);
   }
 
   async botLogin(m, nonce, send) {
@@ -1269,7 +1288,22 @@ export class Db {
     const [k, arg] = v.split(':');
     const days = Math.max(1, Math.min(90, +arg || 1));
     if (k === 's') { text = this.summaryText(days); kb = [per('s', days), [{ text: '🔄 تحديث', callback_data: v }], back]; }
-    else if (k === 'f') { text = this.reachText(days); kb = [per('f', days), [{ text: '🔄 تحديث', callback_data: v }], back]; }
+    else if (k === 'f') { text = this.reachText(days); kb = [per('f', days), [{ text: '🎁 الدعوات والمصادر', callback_data: 'iv:30' }, { text: '📰 المنشور اليومي', callback_data: 'pd' }], [{ text: '🔄 تحديث', callback_data: v }], back]; }
+    else if (k === 'iv') { text = this.inviteText(days); kb = [per('iv', days), [{ text: '📈 الوصول', callback_data: 'f:7' }], back]; }
+    else if (k === 'pd') {
+      const c = this.postCfg();
+      if (arg === 'now') { await this.postDaily(true); return; }
+      if (arg === 're') {
+        const rows = this.postPick(c.used);
+        if (rows.length < 3) { await this.tgApi('sendMessage', { chat_id: chat, text: 'لا توجد فرص أخرى مناسبة الآن.' }); return; }
+        this.postSave({ ...c, ids: rows.map(r => r.id), used: [...rows.map(r => r.id), ...c.used].slice(0, 60) });
+        return this.botShow(chat, mid, this.postText(rows, 'wa'), this.postKb());
+      }
+      if (arg === 'off') this.postSave({ ...c, off: c.off ? 0 : 1 });
+      if (arg === 'ok' && c.okDay !== this.dayDm()) { this.postSave({ ...c, okDay: this.dayDm() }); this.evAdd('pd', 'posted'); }
+      text = (arg === 'ok' ? '✅ سجّلت أنك نشرته اليوم.\n\n' : '') + this.postPanel();
+      kb = [[{ text: '📤 أرسله الآن', callback_data: 'pd:now' }, { text: this.postCfg().off ? '▶️ تشغيل' : '⏸ إيقاف', callback_data: 'pd:off' }], [{ text: '🎁 الدعوات والمصادر', callback_data: 'iv:30' }], back];
+    }
     else if (k === 'top') {
       const since = Date.now() - days * DAY;
       const tv = this.q(`SELECT e.job_id, e.n, j.title, j.text FROM job_ev e JOIN jobs j ON j.id=e.job_id WHERE e.k='view' AND j.created>? ORDER BY e.n DESC LIMIT 5`, since - 14 * DAY);
@@ -1776,7 +1810,8 @@ export class Db {
         [{ text: '🎯 اهتماماتي', callback_data: 'u:edit' }, { text: '🤖 مشتركو البوت', callback_data: 'bs' }],
         [{ text: '📚 مكتبة الملفات', callback_data: 'lb' }, { text: '🛡 فلتر المحتوى', callback_data: 'mf' }],
         [{ text: '🔍 ماذا يبحثون', callback_data: 'qs:7' }, { text: '📨 التقديم', callback_data: 'ap:7' }],
-        [{ text: '🔔 الإشعارات', callback_data: 'nt:7' }],
+        [{ text: '🔔 الإشعارات', callback_data: 'nt:7' }, { text: '📰 المنشور اليومي', callback_data: 'pd' }],
+        [{ text: '🎁 الدعوات ومصدر التثبيت', callback_data: 'iv:30' }],
         [{ text: '🏚 أسوأ المصادر', callback_data: 'ws' }, { text: '🧯 القراءات', callback_data: 'rq' }],
         [{ text: muted ? '🔔 تشغيل التنبيهات' : '🔕 إيقاف التنبيهات', callback_data: 'mute' }, { text: '❓ مساعدة', callback_data: 'h' }]];
     }
@@ -5184,7 +5219,7 @@ export class Db {
         [{ text: '🎯 اهتماماتي', callback_data: 'u:edit' }, ...(s.active ? [] : [{ text: '▶ تشغيل', callback_data: 'u:resume' }])],
         [{ text: '📚 مكتبة اختصاصك (ملفات ودورات مجانية)', callback_data: 'u:lib:0' }],
         [{ text: '📲 تطبيق وظيفتي (تتبّع طلباتك، سيرتك، تذكيرات)', callback_data: 'u:apk' }],
-        [{ text: '📣 قناة كل الفرص', url: `https://t.me/${chan}` }, { text: '↗ شارك البوت', url: `https://t.me/share/url?url=${encodeURIComponent(this.botLink('share'))}&text=${encodeURIComponent('فرص عمل سوريا حسب اختصاصك ومحافظتك تصلك على تيليغرام مجاناً 👇')}` }]],
+        [{ text: '📣 قناة كل الفرص', url: `https://t.me/${chan}` }, { text: '🎁 ادعُ صديقاً', callback_data: 'u:inv' }]],
     };
   }
 
@@ -5304,6 +5339,11 @@ export class Db {
       if (r.bot_fid) return this.tgApi('sendDocument', { chat_id: chat, document: r.bot_fid, caption: this.libCaption(r), parse_mode: 'HTML' });
       return this.tgApi('sendMessage', { chat_id: chat, text: `📘 ${r.title}\n${r.link}` });
     } else if (act === 'back') step = 'done';
+    else if (act === 'inv') {
+      await this.tgApi('answerCallbackQuery', { callback_query_id: q.id });
+      const a = this.tgAcct(id), v = this.inviteInfo(a ? a.email : 'tg:' + id, q.from.first_name);
+      return this.botShow(chat, mid, `🎁 ادعُ صديقاً إلى «وظيفتي»\n\nرابط التطبيق:\n${v.link}\n\nرابط البوت:\n${v.bot}\n\n👥 انضم عبر دعوتك: ${v.n}`, [[{ text: '↗ أرسل الدعوة لصديق', url: `https://t.me/share/url?url=${encodeURIComponent(v.link)}&text=${encodeURIComponent('فرص عمل سوريا حسب اختصاصك ومحافظتك، مجاناً 👆')}` }], [{ text: '⬅ رجوع', callback_data: 'u:back' }]]);
+    }
     else if (act === 'apk') { await this.tgApi('answerCallbackQuery', { callback_query_id: q.id }); const r = await this.apkSend(chat); if (r.ok) this.evAdd('bot_apk'); return; }
     if (act !== 'md') await this.tgApi('answerCallbackQuery', { callback_query_id: q.id });
     const v = this.subScreen(this.subGet(id), step);
@@ -5790,6 +5830,7 @@ export class Db {
 
   async downloadPage(url) {
     const from = String(url.searchParams.get('from') || 'direct').replace(/[^\w-]/g, '').slice(0, 20) || 'direct';
+    const ref = this.inviteCode(url.searchParams.get('ref'));
     this.evAdd('dl_page', from);
     const rel = await this.relLatest() || {};
     const esc = x => String(x == null ? '' : x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -5803,9 +5844,9 @@ export class Db {
 h1{font-size:24px;margin:4px 0}.m{color:#5a6477;font-size:14px}.b{display:block;text-align:center;padding:16px;border-radius:14px;margin:10px 0;font-weight:800;font-size:18px;text-decoration:none}.p{background:#1565C0;color:#fff}.s{background:#e8effb;color:#1565C0;font-size:15px;padding:12px}
 ol{padding-right:20px;margin:6px 0}li{margin:6px 0}.w{background:#fff6e5;border-right:4px solid #e65100;padding:10px 12px;border-radius:10px}details{margin:8px 0}summary{font-weight:700;cursor:pointer}.q{text-align:center}</style>
 <div class="c" style="text-align:center"><div style="font-size:46px">💼</div><h1>وظيفتي</h1><div class="m">فرص العمل والمناقصات في سوريا — حسب اختصاصك ومحافظتك، مجاناً</div>
-<a class="b p" href="/apk?from=${esc(from)}">⬇ تحميل التطبيق${mb ? ' (' + mb + ')' : ''}</a>
+${ref ? '<div class="m" style="margin-top:8px">🎁 دعاك صديق إلى «وظيفتي»</div>' : ''}<a class="b p" href="/apk?from=${esc(from)}${ref ? '&ref=' + ref : ''}">⬇ تحميل التطبيق${mb ? ' (' + mb + ')' : ''}</a>
 <div class="m">${rel.tag ? 'الإصدار ' + esc(rel.tag) + (rel.date ? ' • ' + esc(rel.date) : '') : ''} • أندرويد 8 فما فوق</div></div>
-<div class="c"><b>📲 طريقة التثبيت</b><ol><li>اضغط زر التحميل وانتظر انتهاء التنزيل.</li><li>افتح الملف من الإشعار أو من «التنزيلات».</li><li>إن طُلب منك: اسمح بـ<b>«التثبيت من هذا المصدر»</b> ثم ارجع واضغط «تثبيت».</li><li>افتح التطبيق واختر اختصاصك ومحافظتك ✅</li></ol>
+<div class="c"><b>📲 طريقة التثبيت</b><ol><li>اضغط زر التحميل وانتظر انتهاء التنزيل.</li><li>افتح الملف من الإشعار أو من «التنزيلات».</li><li>إن طُلب منك: اسمح بـ<b>«التثبيت من هذا المصدر»</b> ثم ارجع واضغط «تثبيت».</li><li>افتح التطبيق من الزر التالي واختر اختصاصك ومحافظتك ✅</li></ol><a class="b s" href="intent://i/${esc(from)}${ref ? '/' + ref : ''}#Intent;scheme=wazifati;package=com.feras.wazifati;S.browser_fallback_url=${encodeURIComponent(SITE + '/download?from=' + from + (ref ? '&ref=' + ref : ''))};end">✅ ثبّتُّه — افتح التطبيق</a>
 <div class="w"><b>🛡 إن ظهر تحذير Google Play Protect:</b><br>اضغط <b>«مزيد من التفاصيل»</b> ثم <b>«التثبيت على أي حال»</b>. التحذير يظهر لأن التطبيق غير منشور على متجر Google Play، وهذا طبيعي.</div>
 <details><summary>❓ ظهرت رسالة «التطبيق لم يُثبَّت»</summary><ul><li>إن كانت عندك نسخة قديمة: احذفها أولاً ثم ثبّت الجديدة.</li><li>تأكد من وجود مساحة فارغة (50 ميغا على الأقل).</li><li>أعد تنزيل الملف إن انقطع التحميل.</li></ul></details>
 <details><summary>❓ لا أجد الملف بعد التحميل</summary><p class="m">افتح تطبيق «الملفات» ← «التنزيلات» وابحث عن ${esc(rel.name || 'Wazifati.apk')}.</p></details>
@@ -5817,11 +5858,15 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
   }
 
   /** ينزّل ملف الـAPK عبر خادمنا (اسم ملف واضح، ويعمل حتى لو كان GitHub بطيئاً في المتصفح) */
-  async apkFile(url) {
+  async apkFile(url, req) {
     const from = String(url.searchParams.get('from') || 'direct').replace(/[^\w-]/g, '').slice(0, 20) || 'direct';
     const rel = await this.relLatest();
     if (!rel || !rel.url) return Response.redirect('https://github.com/makanona-team/wazifati/releases/latest', 302);
     this.evAdd('apk', from);
+    try {   // 4.3: لمعرفة مصدر التثبيت: بصمة مشفّرة للعنوان تُحذف خلال يومين (لا نحفظ العنوان نفسه)
+      const h = await this.ipTag(req);
+      if (h && !this.rlHit(req, 'apk', 30, 3000)) { this.run(`DELETE FROM dl_ref WHERE at<?`, Date.now() - 2 * DAY); this.run(`INSERT OR REPLACE INTO dl_ref(h,src,ref,at) VALUES(?,?,?,?)`, h, from, this.inviteCode(url.searchParams.get('ref')), Date.now()); }
+    } catch (_) { /* */ }
     try {
       const r = await fetch(rel.url, { headers: { 'User-Agent': 'wazifati-worker' } });
       if (!r.ok || !r.body) return Response.redirect(rel.url, 302);
@@ -5998,7 +6043,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
 
   reachText(days) {
     const since = Date.now() - days * DAY, n = (sql, ...a) => (this.one(sql, ...a) || {}).n || 0;
-    const FROM = { ch: 'القناة', bot: 'البوت', direct: 'مباشر', job: 'صفحات الفرص', qr: 'QR', app: 'التطبيق', wa: 'واتساب', share: 'مشاركة' };
+    const FROM = SRC_NAMES;
     const by = k => this.evBy(k, days).map(x => `${FROM[x.v] || x.v || 'مباشر'} ${x.n}`).join('، ');
     const page = this.evSum('dl_page', days), apk = this.evSum('apk', days), botf = this.evSum('bot_apk', days);
     const inst = n(`SELECT COUNT(*) n FROM installs WHERE first_seen>?`, since), acc = n(`SELECT COUNT(*) n FROM accounts WHERE created>?`, since);
@@ -6033,6 +6078,8 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
       (() => { const F = { gov: 'المحافظة', cat: 'التصنيف', int: 'اهتماماتي', new: 'الجديد', exp: 'إخفاء المنتهي', shared: 'المشاركات', sort: 'الترتيب' }, o = this.evSumSub('flt', 'open', days); const u = Object.keys(F).map(k => [F[k], this.evSumSub('flt', k, days)]).filter(x => x[1]).sort((a, b) => b[1] - a[1]); return o ? `⚙️ زر الفلتر: فُتح ${o} • طُبّق ${this.evSumSub('flt', 'apply', days)}${u.length ? ' • الأكثر: ' + u.slice(0, 4).map(x => `${x[0]} ${x[1]}`).join('، ') : ''}` : ''; })(),
       (() => { const x = this.evSum('rl_block', days), e = this.evSum('bot_err', days); return x + e ? `🚦 طلبات مشبوهة مُنعت: ${x} • أخطاء البوت: ${e}` : ''; })(),
       (() => { const d = this.evSumSub('upd_fix', 'done', days), r = this.evSumSub('upd_fix', 'restart', days); return d + r ? `🩹 تحديثات عالقة أُصلحت تلقائياً: ${d + r} (أكمل ${d} • أعاد التنزيل ${r})` : ''; })(),
+      (() => { const x = this.evBy('inst_src', days); return x.length ? `📍 مصدر التثبيتات: ${x.map(r => `${FROM[r.v] || r.v} ${r.n}`).join('، ')}` : ''; })(),
+      (() => { const S = v => this.evSumSub('invite', v, days), o = S('open'), j = S('app') + S('bot'); return S('new') + o + j ? `🎁 دعوات الأصدقاء: روابط جديدة ${S('new')} • فُتحت ${o} • انضموا ${j}` : ''; })(),
       `🔻 التحويل: ${page} زيارة ← ${apk + botf} تحميل ← ${inst} تثبيت ← ${acc} حساب`,
       `📣 القناة: ${subsNow} مشترك${subsThen != null ? ` (${subsNow - subsThen >= 0 ? '+' : ''}${subsNow - subsThen})` : ''} • منشورات: ${posts}`,
       spN ? `⚡ سرعة النشر: متوسط ${spAvg < 60 ? spAvg + ' دقيقة' : (spAvg / 60).toFixed(1) + ' ساعة'} من نشر المصدر حتى قناتنا (${spN} منشور)` : '',
@@ -6060,7 +6107,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
   }
 
   // ===== إحصائيات التثبيت والأجهزة والزوار (2.4) =====
-  clientPing(req, b) {
+  async clientPing(req, b) {
     const id = String(b.installId || '').trim().slice(0, 64);
     if (id.length < 8) return json({ ok: false }, 400);
     const t = bearer(req);
@@ -6070,11 +6117,157 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     const android = String(b.android || '').trim().slice(0, 24);
     const ver = String(b.ver || '').trim().slice(0, 24);
     const rooted = b.rooted ? 1 : 0;
-    const now = Date.now();
+    const now = Date.now(), old = this.one(`SELECT first_seen, via, via_how FROM installs WHERE install_id=?`, id);
     this.run(`INSERT INTO installs(install_id,model,android_ver,app_ver,mode,rooted,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(install_id) DO UPDATE SET model=excluded.model, android_ver=excluded.android_ver, app_ver=excluded.app_ver, mode=excluded.mode, rooted=excluded.rooted, last_seen=excluded.last_seen`,
       id, model, android, ver, mode, rooted, now, now);
+    try { await this.attribute(req, id, old, b); } catch (_) { /* */ }
     return json({ ok: true });
+  }
+
+  // ===== 4.3: من أين جاء المستخدم؟ + دعوة الأصدقاء =====
+  async ipTag(req) {
+    const ip = req && req.headers.get('CF-Connecting-IP');
+    if (!ip) return '';
+    const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode((this.env.INGEST_KEY || '') + ':dl:' + ip));
+    return [...new Uint8Array(d)].slice(0, 12).map(x => x.toString(16).padStart(2, '0')).join('');
+  }
+  /** مؤكد: فتح التطبيق من زر صفحة التحميل. تقديري: تنزيل من العنوان نفسه خلال 24 ساعة (إن كان المصدر واحداً بلا لبس) */
+  async attribute(req, id, old, b) {
+    const now = Date.now(), src = String(b.src || '').replace(/[^\w-]/g, '').slice(0, 20), ref = this.inviteCode(b.ref);
+    const fresh = !old || now - (old.first_seen || 0) < 7 * DAY;
+    if (!fresh) return;
+    const setVia = (v, how) => { this.run(`UPDATE installs SET via=?, via_how=? WHERE install_id=?`, v, how, id); this.evAdd('inst_src', v); };
+    if (src) {
+      if (!old || !old.via) setVia(src, 'link');
+      else if (old.via_how === 'auto') this.run(`UPDATE installs SET via=?, via_how='link' WHERE install_id=?`, src, id);   // صُحّح دون عدّه مرتين
+      if (ref) this.inviteUse('in:' + id, ref, 'app');
+      return;
+    }
+    if (old) return;   // التقدير عند أول تشغيل فقط
+    const h = await this.ipTag(req);
+    if (!h) return;
+    const rs = this.q(`SELECT src, ref FROM dl_ref WHERE h=? AND at>? LIMIT 20`, h, now - DAY);
+    const srcs = new Set(rs.map(r => r.src)), refs = new Set(rs.map(r => r.ref || ''));
+    if (srcs.size === 1) setVia([...srcs][0], 'auto');
+    if (rs.length && refs.size === 1 && rs[0].ref) this.inviteUse('in:' + id, rs[0].ref, 'app');
+  }
+  inviteCode(c) {
+    c = String(c || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+    return c.length >= 4 && this.one(`SELECT code FROM invites WHERE code=?`, c) ? c : '';
+  }
+  inviteOf(owner, name) {
+    const r = this.one(`SELECT code FROM invites WHERE owner=?`, owner);
+    if (r) return r.code;
+    const A = 'abcdefghjkmnpqrstuvwxyz23456789';
+    for (let i = 0; i < 8; i++) {
+      const c = [...crypto.getRandomValues(new Uint8Array(6))].map(x => A[x % A.length]).join('');
+      if (this.one(`SELECT 1 FROM invites WHERE code=?`, c)) continue;
+      this.run(`INSERT INTO invites(code,owner,name,created) VALUES(?,?,?,?)`, c, owner, String(name || '').slice(0, 60), Date.now());
+      this.evAdd('invite', 'new');
+      return c;
+    }
+    throw new HttpErr(500, 'تعذّر إنشاء الرابط، أعد المحاولة');
+  }
+  inviteInfo(owner, name) {
+    const code = this.inviteOf(owner, name), n = (this.one(`SELECT COUNT(*) n FROM inv_use WHERE code=?`, code) || {}).n || 0;
+    return { ok: true, code, link: `${SITE}/i/${code}`, bot: this.botLink('i_' + code), n,
+      text: `💼 تبحث عن عمل في سوريا؟\nتطبيق «وظيفتي» يجمع الفرص والمناقصات حسب اختصاصك ومحافظتك، مجاناً:\n${SITE}/i/${code}\n\n🤖 أو على تيليغرام:\n${this.botLink('i_' + code)}` };
+  }
+  inviteUse(who, code, how) {
+    const inv = this.one(`SELECT owner FROM invites WHERE code=?`, code);
+    if (!inv || this.one(`SELECT 1 FROM inv_use WHERE who=?`, who)) return false;
+    const own = inv.owner.startsWith('tg:') ? inv.owner.slice(3) : (this.one(`SELECT tg_id FROM tg_links WHERE email=?`, inv.owner) || {}).tg_id || (inv.owner.match(/^tg(\d+)@telegram\.user$/) || [])[1];
+    if (who === 'tg:' + own) return false;   // لا يدعو نفسه
+    this.run(`INSERT INTO inv_use(who,code,at) VALUES(?,?,?)`, who, code, Date.now());
+    this.evAdd('invite', how);
+    const n = (this.one(`SELECT COUNT(*) n FROM inv_use WHERE code=?`, code) || {}).n || 0;
+    if (own && [1, 3, 5, 10, 25, 50, 100].includes(n)) this.ctx.waitUntil(this.tgApi('sendMessage', { chat_id: own, text: `🎉 ${n === 1 ? 'انضم أول شخص' : 'صار عدد من انضموا ' + n} عبر دعوتك إلى «وظيفتي». شكراً لك!`, disable_notification: true }));
+    return true;
+  }
+  inviteText(days) {
+    const FROM = SRC_NAMES, src = this.evBy('inst_src', days), tot = src.reduce((a, x) => a + x.n, 0);
+    const inst = (this.one(`SELECT COUNT(*) n FROM installs WHERE first_seen>?`, Date.now() - days * DAY) || {}).n || 0;
+    const top = this.q(`SELECT i.name, i.owner, COUNT(*) n FROM inv_use u JOIN invites i ON i.code=u.code WHERE u.at>? GROUP BY u.code ORDER BY n DESC LIMIT 10`, Date.now() - days * DAY);
+    const S = k => this.evSumSub('invite', k, days);
+    return `🎁 الدعوات ومصدر التثبيت — آخر ${days} يوماً\n\n📍 من أين جاءت التثبيتات (${inst}):\n` + (src.map(x => `• ${FROM[x.v] || x.v}: ${x.n}`).join('\n') || '—') + (inst > tot ? `\n• غير معروف: ${inst - tot}` : '') +
+      `\n\n🎁 الدعوات:\n• روابط أُنشئت: ${S('new')} • فُتحت: ${S('open')}\n• انضموا: ${S('app') + S('bot')} (التطبيق ${S('app')} • البوت ${S('bot')})\n\n🏆 الأكثر دعوةً:\n` + (top.map((x, i) => `${i + 1}. ${x.name || String(x.owner).replace(/@.*/, '')}: ${x.n}`).join('\n') || '—') +
+      `\n\nℹ️ المصدر مؤكد إن فتح المستخدم التطبيق من زر صفحة التحميل، وإلا فهو تقدير من تنزيل حديث من الشبكة نفسها.`;
+  }
+
+  // ===== 4.3: المنشور اليومي الجاهز (يصل المالك 9 صباحاً لينشره في واتساب وفيسبوك) =====
+  postCfg() { let c = {}; try { c = JSON.parse((this.one(`SELECT v FROM meta WHERE k='pd'`) || {}).v || '{}'); } catch (_) { /* */ } return { off: 0, day: '', ids: [], used: [], ...c }; }
+  postSave(c) { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('pd',?)`, JSON.stringify(c)); }
+  postPick(skip) {
+    const now = Date.now(), min = this.dayDm(-1), sk = new Set(skip);
+    let out = [];
+    for (const h of [36, 96]) {
+      const rows = this.q(`SELECT * FROM jobs INDEXED BY jobs_created WHERE created>? AND hidden=0 AND COALESCE(untitled,0)=0 AND COALESCE(doubt,0)=0 AND COALESCE(kind,'job')='job' ORDER BY created DESC LIMIT 400`, now - h * 3600e3)
+        .filter(r => !sk.has(r.id) && r.title && !badTitle(r.title) && (!r.deadline || r.deadline >= min) && !/abroad/.test(r.govs || ''));
+      out = this.chanPick(5, rows);
+      if (out.length >= 5) break;
+    }
+    return out;
+  }
+  postRows(ids) { return ids.length ? this.q(`SELECT * FROM jobs WHERE hidden=0 AND id IN (${ids.map(() => '?').join(',')})`, ...ids).sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)) : []; }
+  postText(rows, c) {
+    const d = new Date(Date.now() + 3 * 3600e3), wa = c !== 'fb', b = x => wa ? `*${x}*` : x;
+    const day = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'][d.getUTCDay()] + ' ' + d.getUTCDate() + '/' + (d.getUTCMonth() + 1);
+    const cl = x => this.cleanText(String(x || '')).replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim();
+    const L = [`💼 ${b('أبرز فرص العمل اليوم في سوريا')}`, `🗓 ${day}`, ''];
+    rows.forEach((r, i) => {
+      const g = String(r.govs || '').split(',').filter(x => x && x !== 'unknown').map(x => LABELS.govs[x]).filter(Boolean).slice(0, 3).join('، ');
+      const org = cl(this.unNorm(r.text, r.org)).slice(0, 60), dl = /^\d{4}-\d\d-\d\d/.test(r.deadline || '') ? `⏳ حتى ${+r.deadline.slice(8, 10)}/${+r.deadline.slice(5, 7)}` : '';
+      L.push(`${i + 1}️⃣ ${b(cl(this.unNorm(r.text, r.title)).slice(0, 90))}`, [org && '🏢 ' + org, g && '📍 ' + g, dl].filter(Boolean).join(' • '));
+      if (wa) L.push(`🔗 ${SITE}/j/${r.id}?c=wa`);
+      L.push('');
+    });
+    if (wa) L.push('📲 كل الفرص حسب اختصاصك ومحافظتك، مجاناً في تطبيق «وظيفتي»:', `${SITE}/d/wa`);
+    else L.push('📝 التفاصيل وطريقة التقديم وتطبيق «وظيفتي» المجاني:', `${SITE}/today?c=fb`, '', '#وظائف_سوريا #فرص_عمل #وظيفتي');
+    return L.filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n');
+  }
+  postKb() {
+    return [[{ text: '📲 انشر على واتساب', url: `${SITE}/today/share?c=wa` }, { text: '📘 انشر على فيسبوك', url: `${SITE}/today/share?c=fb` }],
+      [{ text: '🔄 فرص أخرى', callback_data: 'pd:re' }, { text: '✅ نشرته', callback_data: 'pd:ok' }], [{ text: '⚙️ إعدادات وإحصاء', callback_data: 'pd' }]];
+  }
+  /** تُستدعى من المنبّه كل 10 دقائق: مرة يومياً بين 9 صباحاً و2 ظهراً بتوقيت دمشق */
+  async postDaily(force) {
+    const c = this.postCfg(), day = this.dayDm(), h = new Date(Date.now() + 3 * 3600e3).getUTCHours();
+    if (!force && (c.off || c.day === day || h < 9 || h >= 14)) return null;
+    if (!this.env.TG_BOT_TOKEN || !this.env.TG_CHAT_ID) return null;
+    const rows = this.postPick(c.used);
+    this.postSave({ ...c, day, ids: rows.map(r => r.id), used: [...rows.map(r => r.id), ...c.used].slice(0, 60) });
+    if (rows.length < 3) { if (force) await this.tgApi('sendMessage', { chat_id: this.env.TG_CHAT_ID, text: 'لا توجد فرص كافية وواضحة لمنشور اليوم بعد. جرّب بعد جولة الجلب القادمة.' }); return 'few'; }
+    this.evAdd('pd', 'sent');
+    await this.tgApi('sendMessage', { chat_id: this.env.TG_CHAT_ID, text: this.postText(rows, 'wa'), disable_web_page_preview: true, reply_markup: { inline_keyboard: this.postKb() } });
+    return 'sent';
+  }
+  postPanel() {
+    const c = this.postCfg(), S = (k, v, d) => this.evSumSub(k, v, d), d = 30;
+    const ln = (t, v) => `${t}: فتحوا الفرص ${S('job_view', v, d) + S('today_view', v, d)} • صفحة التحميل ${S('dl_page', v, d)} • حمّلوا ${S('apk', v, d)} • ثبّتوا ${S('inst_src', v, d)}`;
+    return `📰 المنشور اليومي الجاهز\n\n${c.off ? '⏸ متوقف' : '▶️ يصلك كل يوم 9 صباحاً'}\nأفضل 5 فرص بنص جاهز لواتساب وآخر لفيسبوك.\n\n📊 آخر ${d} يوماً: وصلك ${S('pd', 'sent', d)} • نشرته ${S('pd', 'posted', d)} يوماً\n${ln('📲 واتساب', 'wa')}\n${ln('📘 فيسبوك', 'fb')}`;
+  }
+  pageHtml(title, desc, body) {
+    const esc = x => String(x == null ? '' : x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    return new Response(`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}"><meta name="description" content="${esc(desc)}">
+<style>body{font-family:system-ui,sans-serif;max-width:560px;margin:auto;padding:16px;line-height:1.8;color:#1c2333;background:#f4f6fb}.c{display:block;background:#fff;border-radius:16px;padding:16px;margin:12px 0;box-shadow:0 1px 4px #0001;color:inherit;text-decoration:none}h1{font-size:23px;margin:4px 0}h2{font-size:18px;margin:0}.m{color:#5a6477;font-size:14px}.b{display:block;width:100%;box-sizing:border-box;border:0;font-family:inherit;text-align:center;padding:15px;border-radius:14px;margin:10px 0;font-weight:800;font-size:17px;text-decoration:none;cursor:pointer}.p{background:#1565C0;color:#fff}.s{background:#e8effb;color:#1565C0}textarea{width:100%;box-sizing:border-box;height:340px;border:1px solid #d5dcea;border-radius:12px;padding:12px;font:15px/1.7 system-ui,sans-serif;direction:rtl}</style>${body}</html>`, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+  }
+  todayPage(url) {
+    const esc = x => String(x == null ? '' : x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const c = String(url.searchParams.get('c') || 'direct').replace(/[^\w]/g, '').slice(0, 10) || 'direct';
+    this.evAdd('today_view', c);
+    let rows = this.postRows(this.postCfg().ids);
+    if (!rows.length) rows = this.postPick([]);
+    const cards = rows.map(r => { const g = String(r.govs || '').split(',').filter(x => x && x !== 'unknown').map(x => LABELS.govs[x]).filter(Boolean).slice(0, 3).join('، ');
+      return `<a class="c" href="/j/${r.id}?c=${c}"><h2>${esc(this.unNorm(r.text, r.title))}</h2><div class="m">${[r.org && '🏢 ' + esc(this.unNorm(r.text, r.org)), g && '📍 ' + esc(g), r.deadline && '⏳ آخر موعد ' + esc(r.deadline)].filter(Boolean).join('<br>')}</div><div style="color:#1565C0;font-weight:700">التفاصيل والتقديم ←</div></a>`; }).join('');
+    return this.pageHtml('أبرز فرص العمل اليوم في سوريا', 'فرص مختارة مع التفاصيل وطريقة التقديم — من «وظيفتي».', `<h1>💼 أبرز فرص العمل اليوم في سوريا</h1>${cards || '<p class="m">تصل فرص جديدة خلال اليوم.</p>'}<a class="b p" href="/d/${/^[a-z]{2,10}$/.test(c) ? c : 'job'}">⬇ كل الفرص في تطبيق «وظيفتي» المجاني</a><a class="b s" href="${this.botLink('today_' + c)}">🔔 فرص اختصاصك تصلك على تيليغرام</a><p class="m">⚠️ لا تدفع أي مبلغ مقابل وظيفة.</p>`);
+  }
+  todayShare(url) {
+    const c = url.searchParams.get('c') === 'fb' ? 'fb' : 'wa', rows = this.postRows(this.postCfg().ids);
+    const esc = x => String(x).replace(/[&<>]/g, z => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[z]));
+    if (!rows.length) return this.pageHtml('منشور اليوم', '', '<h1>لا يوجد منشور جاهز بعد</h1><p class="m">من البوت: ⚙️ المنشور اليومي ← «أرسله الآن».</p>');
+    return this.pageHtml('منشور اليوم', '', `<meta name="robots" content="noindex"><h1>${c === 'fb' ? '📘 منشور فيسبوك' : '📲 منشور واتساب'}</h1><p class="m">عدّل النص إن أردت، ثم انسخه أو شاركه مباشرة.</p><textarea id="t">${esc(this.postText(rows, c))}</textarea><button class="b p" id="s">↗ مشاركة</button><button class="b s" id="k">📋 نسخ النص</button><a class="b s" href="/today/share?c=${c === 'fb' ? 'wa' : 'fb'}">${c === 'fb' ? '📲 نص واتساب' : '📘 نص فيسبوك'}</a>
+<script>const t=document.getElementById('t'),k=document.getElementById('k'),s=document.getElementById('s');async function copy(){try{await navigator.clipboard.writeText(t.value)}catch(e){t.select();document.execCommand('copy')}k.textContent='✅ نُسخ النص'}k.onclick=copy;s.onclick=async()=>{${c === 'fb' ? "await copy();" : ''}if(navigator.share){try{await navigator.share({text:t.value})}catch(e){}}else{await copy();${c === 'wa' ? "location.href='https://wa.me/?text='+encodeURIComponent(t.value)" : "location.href='https://www.facebook.com/'"}}}</script>`);
   }
 
   // ===== حذف الحساب نهائياً (2.4) =====
@@ -6094,6 +6287,8 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     this.run(`DELETE FROM tg_link_req WHERE email=?`, me.email);
     this.run(`CREATE TABLE IF NOT EXISTS apply_by (job_id INTEGER, email TEXT, at INTEGER, PRIMARY KEY(job_id, email))`);
     this.run(`DELETE FROM apply_by WHERE email=?`, me.email);
+    this.run(`DELETE FROM inv_use WHERE code IN (SELECT code FROM invites WHERE owner=?)`, me.email);
+    this.run(`DELETE FROM invites WHERE owner=?`, me.email);
     const tgm = me.email.match(/^tg(\d+)@telegram\.user$/);
     if (tgm) for (const t of ['bot_apps', 'bot_q', 'bot_subs']) this.run(`DELETE FROM ${t} WHERE tg_id=?`, tgm[1]);
     this.run(`UPDATE jobs SET shared_by='deleted' WHERE shared_by=?`, me.email);
@@ -6250,7 +6445,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     const chan = this.chanCfg().chat.replace(/^@/, '');
     const head = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`;
     const css = `<style>body{font-family:system-ui,sans-serif;max-width:680px;margin:auto;padding:16px;line-height:1.8;color:#1c2333;background:#f4f6fb}.c{background:#fff;border-radius:14px;padding:16px;margin:12px 0;box-shadow:0 1px 4px #0001}h1{font-size:21px;margin:0 0 4px}.m{color:#5a6477;font-size:14px}.b{display:block;text-align:center;padding:13px;border-radius:12px;margin:8px 0;font-weight:700;text-decoration:none}.p{background:#1565C0;color:#fff}.s{background:#e8effb;color:#1565C0}.x{white-space:normal;word-break:break-word}img{max-width:100%;border-radius:10px}small{color:#8a93a5}</style>`;
-    const dl = `${SITE}/download?from=job`;
+    const dl = `${SITE}/download?from=${['wa', 'fb', 'tg', 'share'].includes(from) ? from : 'job'}`;
     if (!r) return new Response(`${head}<title>وظيفتي</title>${css}<div class="c"><h1>هذه الفرصة لم تعد متاحة</h1><p class="m">قد تكون انتهت أو أُزيلت.</p></div><a class="b p" href="${dl}">حمّل وظيفتي لتصلك فرص جديدة</a><a class="b s" href="https://t.me/${esc(chan)}">📣 تابع قناة وظيفتي</a></html>`, { status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     const names = (csv, dict) => String(csv || '').split(',').filter(Boolean).map(k => dict[k]).filter(Boolean).join('، ');
     const tender = r.kind === 'tender';
