@@ -1,0 +1,28 @@
+name: حذف النسخ الاحتياطية القديمة من GitHub
+
+# يدوي فقط (زر Run workflow). يحذف النسخ التي كانت تُرفع إلى هذا المستودع العام قبل 4.2.7،
+# لأن النسخ الجديدة تصل إلى محادثة المالك الخاصة مع البوت. ويحذف فرعي الفحص المؤقتين.
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          list() { gh api --paginate "repos/$R/actions/artifacts?per_page=100" --jq '.artifacts[]|select(.name|startswith("wazifati-db-backup-"))|select(.expired==false)|.id'; }
+          N=0
+          for id in $(list); do gh api -X DELETE "repos/$R/actions/artifacts/$id"; N=$((N+1)); done
+          for b in ui-check ui-shots; do gh api -X DELETE "repos/$R/git/refs/heads/$b" 2>/dev/null || true; done
+          LEFT=$(list | wc -l)
+          echo "حُذفت $N نسخة • بقي $LEFT" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$LEFT" -eq 0 ]
