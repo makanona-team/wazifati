@@ -301,7 +301,8 @@ public final class Sync {
         String ver = Updater.current(app);
         long now = System.currentTimeMillis();
         boolean changed = !mode.equals(sp.getString("ping_mode", "")) || !ver.equals(sp.getString("ping_ver", ""));
-        if (!force && !changed && now - sp.getLong("ping_at", 0) < 6 * 3_600_000L) return;
+        final String vs = sp.getString("via_src", ""), vr = sp.getString("via_ref", "");   // 4.1.3: مصدر التثبيت/الدعوة، يُرسل مرة
+        if (!force && !changed && vs.isEmpty() && now - sp.getLong("ping_at", 0) < 6 * 3_600_000L) return;
         new Thread(() -> {
             try {
                 init(app);
@@ -312,7 +313,9 @@ public final class Sync {
                 j.put("ver", ver);
                 j.put("mode", mode);
                 j.put("rooted", CrashHandler.isRooted());
+                if (!vs.isEmpty()) { j.put("src", vs); j.put("ref", vr); }
                 Api.post("/client/ping", j);
+                if (!vs.isEmpty()) sp.edit().remove("via_src").remove("via_ref").apply();
                 sp.edit().putLong("ping_at", System.currentTimeMillis()).putString("ping_mode", mode).putString("ping_ver", ver).apply();
             } catch (Throwable ignored) { }
         }).start();

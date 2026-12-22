@@ -9,7 +9,8 @@ export const PRIVACY = wrap('سياسة الخصوصية', `<h1>سياسة ال�
 <li>عند الدخول بحساب Google: الاسم والبريد الإلكتروني وصورة الحساب فقط، لتعريفك داخل التطبيق.</li>
 <li>إعداداتك داخل التطبيق: الاختصاصات والمحافظات المختارة، الفرص المحفوظة، وإعدادات الإشعارات، لتعود إليك على أي هاتف.</li>
 <li>ما تشاركه أو تقترحه بنفسك (إعلانات وظائف، مصادر، تصحيحات).</li>
-<li>نوع الهاتف وإصدار التطبيق لأغراض الدعم الفني.</li></ul>
+<li>نوع الهاتف وإصدار التطبيق لأغراض الدعم الفني.</li>
+<li>عند تنزيل التطبيق: بصمة مشفّرة لعنوان الشبكة تُحذف خلال يومين، لنعرف من أين وصل المستخدم (واتساب، صديق…) أعداداً فقط. لا نحفظ العنوان نفسه.</li></ul>
 <h2>ما لا نفعله</h2><ul><li>لا نبيع بياناتك ولا نشاركها مع أي جهة.</li><li>لا نصل إلى بريدك أو جهات اتصالك أو ملفاتك.</li><li>لا إعلانات تجارية داخل التطبيق.</li></ul>
 <h2>التخزين والحذف</h2><p>تُحفظ البيانات على خوادم Cloudflare. يمكنك طلب حذف حسابك وبياناتك بالتواصل مع المطوّر: eng.feras8585@gmail.com</p>
 <div class="en"><h2>Privacy Policy — Wazifati</h2><p>Wazifati is a free app that collects public job announcements in Syria and notifies users about matching jobs. On Google sign-in we receive only your name, email address and profile photo to identify you in the app. We store your in-app settings (chosen specialties and regions, saved jobs, notification settings) and content you choose to share. We do not sell or share your data, and we do not access your email, contacts or files. Data is stored on Cloudflare. To delete your account and data, contact eng.feras8585@gmail.com.</p></div>`);

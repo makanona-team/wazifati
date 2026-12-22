@@ -141,6 +141,65 @@ for (const t of ['سائق', 'محاسب أول', 'علي بابا للتجار�
   await call('/client/ev', { k: 'flt', v: 'open,gov,evil' });
   ok('إحصاء الفلتر', n(`SELECT COUNT(*) n FROM ev WHERE k='flt'`) === 2);
 }
+// ===== 4.3: الدعوات، مصدر التثبيت، المنشور اليومي =====
+{
+  const { D, call, user, n } = await make();
+  const get = async (p, h) => { const r = await D.fetch(new Request('https://x' + p, { headers: h || {} })); return { st: r.status, loc: r.headers.get('location') || '', t: r.status === 200 ? await r.text() : '' }; };
+  D.relLatest = async () => ({ tag: 'v9', url: 'https://gh/x.apk', size: 1e6 });
+  user('u@x', 'tok');
+  ok('الدعوة تحتاج حساباً', (await call('/invite', {})).st === 401);
+  const inv = (await call('/invite', {}, { Authorization: 'Bearer tok' })).j;
+  ok('رابط دعوة ثابت للمستخدم', /\/i\/[a-z0-9]{6}$/.test(inv.link) && (await call('/invite', {}, { Authorization: 'Bearer tok' })).j.code === inv.code, inv);
+  ok('رابط الدعوة يفتح صفحة التحميل برمزه', (await get('/i/' + inv.code)).loc.endsWith('/download?from=friend&ref=' + inv.code));
+  ok('رمز وهمي لا يُمرَّر', !(await get('/i/zzzzzz')).loc.includes('ref='));
+  const pg = (await get('/download?from=friend&ref=' + inv.code)).t;
+  ok('صفحة التحميل تحمل الرمز للتنزيل والفتح', pg.includes(`/apk?from=friend&ref=${inv.code}`) && pg.includes(`intent://i/friend/${inv.code}#`));
+  const ip = x => ({ 'CF-Connecting-IP': x });
+  await get(`/apk?from=friend&ref=${inv.code}`, ip('1.1.1.1'));
+  await call('/client/ping', { installId: 'phone-aaaa' }, ip('1.1.1.1'));
+  const via = id => D.one(`SELECT via, via_how FROM installs WHERE install_id=?`, id) || {};
+  ok('تثبيت من التنزيل نفسه يُنسب للدعوة (تقديري)', via('phone-aaaa').via === 'friend' && via('phone-aaaa').via_how === 'auto' && n('SELECT COUNT(*) n FROM inv_use') === 1, via('phone-aaaa'));
+  await call('/client/ping', { installId: 'phone-aaaa', src: 'friend', ref: inv.code }, ip('1.1.1.1'));
+  ok('التأكيد لا يعدّه مرتين', via('phone-aaaa').via_how === 'link' && n('SELECT COUNT(*) n FROM inv_use') === 1 && D.evSumSub('inst_src', 'friend', 1) === 1);
+  await call('/client/ping', { installId: 'phone-bbbb' }, ip('2.2.2.2'));
+  ok('بلا تنزيل معروف ← غير معروف', !via('phone-bbbb').via);
+  await get('/apk?from=wa', ip('3.3.3.3')); await get('/apk?from=fb', ip('3.3.3.3'));
+  await call('/client/ping', { installId: 'phone-cccc' }, ip('3.3.3.3'));
+  ok('مصدران من شبكة واحدة ← لا تخمين', !via('phone-cccc').via);
+  D.run(`UPDATE installs SET first_seen=1 WHERE install_id='phone-bbbb'`);
+  await call('/client/ping', { installId: 'phone-bbbb', src: 'friend', ref: inv.code }, ip('2.2.2.2'));
+  ok('مستخدم قديم لا يُحسب مدعواً', n('SELECT COUNT(*) n FROM inv_use') === 1);
+  ok('لا نحفظ عنوان الشبكة', !JSON.stringify(D.q('SELECT * FROM dl_ref')).includes('1.1.1.1'));
+  const hook = async (id, text) => { await D.botMessage({ chat: { id, type: 'private' }, from: { id, first_name: 'S' }, text }); };
+  await hook(71, '/start i_' + inv.code); await hook(71, '/start i_' + inv.code);
+  ok('دعوة عبر البوت تُحسب مرة', n(`SELECT COUNT(*) n FROM inv_use WHERE who='tg:71'`) === 1 && D.one(`SELECT src FROM bot_subs WHERE tg_id='71'`).src === 'friend');
+  let shown; const bs = D.botShow; D.botShow = async (c, m, t, kb) => { shown = { t, kb }; };
+  await D.subCallback({ id: '1', from: { id: 72, first_name: 'Z' }, message: { chat: { id: 72 }, message_id: 1 } }, 'u:inv');
+  const c2 = D.one(`SELECT code FROM invites WHERE owner='tg:72'`).code;
+  ok('زر الدعوة في البوت', shown.t.includes('/i/' + c2));
+  D.run(`DELETE FROM bot_subs WHERE tg_id='72'`); D.botShow = bs; await hook(72, '/start i_' + c2);
+  ok('لا يدعو نفسه', n(`SELECT COUNT(*) n FROM inv_use WHERE who='tg:72'`) === 0);
+  ok('لوحة الدعوات', D.inviteText(30).includes('دعوة صديق: 1') && D.inviteText(30).includes('انضموا: 2') && D.inviteText(30).includes('1. U: 2'), D.inviteText(30));
+  // المنشور اليومي
+  const G = ['damascus', 'aleppo', 'homs', 'hama', 'latakia'];
+  for (let i = 1; i <= 12; i++) D.run(`INSERT INTO jobs(id,k1,k2,url,title,org,text,specs,govs,apply,created,hidden,kind,doubt,untitled) VALUES(?,?,?,?,?,?,?,?,?,'x@y.z',?,0,'job',?,0)`, i, 'p' + i, 'q' + i, 'u' + i, i === 12 ? 'محتال' : 'محاسب فرع ' + i, 'شركة ' + i, 'مطلوب محاسب', 'finance', G[i % 5], Date.now() - i * 1000, i === 12 ? 1 : 0);
+  sent = []; ok('المنشور يُرسل', await D.postDaily(true) === 'sent');
+  const msg = sent.find(x => x.m === 'sendMessage').b, c = D.postCfg();
+  ok('5 فرص بروابط واتساب ورابط التطبيق', c.ids.length === 5 && !c.ids.includes(12) && (msg.text.match(/\?c=wa/g) || []).length === 5 && msg.text.includes('/d/wa'), msg.text);
+  const first = [...c.ids]; await D.botPanel(1, 5, 'pd:re', { owner: 1 }, 1);
+  ok('«فرص أخرى» لا تكرر', !D.postCfg().ids.some(x => first.includes(x)));
+  const real = Date.now; Date.now = () => real() - (new Date(real()).getUTCHours() - 7) * 3600e3; D.postSave({ ...D.postCfg(), day: '', used: [] });
+  const a1 = await D.postDaily(false), a2 = await D.postDaily(false); Date.now = () => real() - (new Date(real()).getUTCHours() - 2) * 3600e3; D.postSave({ ...D.postCfg(), day: '' }); const a3 = await D.postDaily(false); Date.now = real;
+  ok('مرة واحدة صباحاً وليس ليلاً', a1 === 'sent' && a2 === null && a3 === null, [a1, a2, a3]);
+  const fb = (await get('/today/share?c=fb')).t, td = (await get('/today?c=fb')).t;
+  ok('نص فيسبوك برابط واحد', (fb.match(/workers\.dev/g) || []).length === 1 && fb.includes('/today?c=fb') && (td.match(/class="c" href="\/j\//g) || []).length === D.postCfg().ids.length);
+  await D.botPanel(1, 5, 'pd:ok', { owner: 1 }, 1); await D.botPanel(1, 5, 'pd:ok', { owner: 1 }, 1);
+  ok('«نشرته» يُحسب مرة في اليوم', D.evSumSub('pd', 'posted', 1) === 1);
+  D.run(`INSERT INTO sources(kind,value,enabled) VALUES('web','https://www.bayt.com/en/syria/jobs/',1)`); D.run(`DELETE FROM meta WHERE k='bayt_off'`); await D.cronTick();
+  ok('Bayt متوقف', D.one(`SELECT enabled FROM sources WHERE value LIKE '%bayt%'`).enabled === 0);
+  await call('/account/delete', { confirm: 'delete' }, { Authorization: 'Bearer tok' });
+  ok('حذف الحساب يحذف دعواته', n(`SELECT COUNT(*) n FROM invites WHERE owner='u@x'`) === 0);
+}
 if (bad) { console.log(`\n${bad} حالة فشلت`); process.exit(1); }
 console.log('\nاختبارات الخادم كلها ناجحة');
 process.exit(0);

@@ -1,0 +1,22 @@
+import subprocess, time, re, os, glob
+P='com.feras.wazifati'; os.makedirs('shots',exist_ok=True)
+def a(*x): return subprocess.run(['adb',*x],capture_output=True)
+def sh(c): return a('shell',c).stdout.decode('utf-8','ignore')
+def shot(n): open(f'shots/{n}.png','wb').write(a('exec-out','screencap -p').stdout)
+def tap(t):
+    sh('uiautomator dump /sdcard/u.xml'); m=[x for x in re.findall(r'text="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',sh('cat /sdcard/u.xml')) if t in x[0]]
+    print('tap',t,len(m),flush=True)
+    if m: x=m[0]; sh(f'input tap {(int(x[1])+int(x[3]))//2} {(int(x[2])+int(x[4]))//2}'); time.sleep(3)
+pr=lambda f: sh(f'run-as {P} cat shared_prefs/{f}.xml')
+via=lambda: re.findall(r'name="via_\w+">([^<]*)',pr('w_id'))
+print(a('install','-g',glob.glob('app/build/outputs/apk/debug/*.apk')[0]).stdout)
+sh('am start -a android.intent.action.VIEW -d wazifati://i/friend/abc234'); time.sleep(8)
+print('via after first open', via()); shot('1-first-open')
+tap('تخطَّ'); time.sleep(4); print('still pending', via())
+tap('المزيد'); sh('input swipe 500 1700 500 500 300'); time.sleep(1); shot('2-guest-more'); tap('شارك التطبيق'); shot('3-share'); sh('input keyevent 4'); time.sleep(1)
+sh("am start -a android.intent.action.VIEW -d 'wazifati://i/wa'"); time.sleep(3); print('via running app', via())
+sh(f'am force-stop {P}'); s=re.sub(r'\s*<boolean name="guest"[^>]*/>','',pr('w')).replace('</map>','<string name="token">x</string><string name="uname">Test</string><int name="gender_v" value="1"/></map>')
+open('p.xml','w').write(s); a('push','p.xml','/data/local/tmp/p.xml'); sh(f'chmod 644 /data/local/tmp/p.xml; run-as {P} cp /data/local/tmp/p.xml shared_prefs/w.xml')
+sh(f'am start -n {P}/.MainActivity'); time.sleep(8); sh('input keyevent 4'); time.sleep(2); tap('المزيد'); shot('4-more'); tap('ادعُ صديقاً'); shot('5-invite')
+l=a('logcat','-d').stdout.decode('utf-8','ignore'); print('CRASH' if 'FATAL EXCEPTION' in l else 'no crash')
+print('\n'.join(x for x in l.splitlines() if 'AndroidRuntime' in x)[:3000])
