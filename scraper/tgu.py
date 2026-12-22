@@ -1299,7 +1299,7 @@ async def run_all(api, send, log, sources, learn, pool, api_id, api_hash):
         for s in ([] if focus else learn):   # 4.0.1: التركيز على بوتات المكتبات — قنوات التعلّم تنتظر
             owner(f"L{s['id']}", arch_ok)[0].learn.append(s)
         if focus:
-            log("🎯 التركيز على بوتات المكتبات: سحب قنوات التعلّم والبحث التلقائي متوقفان مؤقتاً")
+            log("⏸ جلب المكتبة التلقائي متوقف" if (pc.libcfg or {}).get("paused") else "🎯 التركيز على بوتات المكتبات: سحب قنوات التعلّم والبحث التلقائي متوقفان مؤقتاً")
         try:
             cfg = api(f"/tg/libsearch?n={len(arch_ok)}")
         except Exception as e:  # noqa

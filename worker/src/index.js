@@ -5,7 +5,7 @@ import { titleSpecs, bodySpecs, classify, dupKeys, LABELS, jobScore, tenderInfo,
 import { PRIVACY, TERMS } from './pages.js';
 import { analyzeCV, diffProfiles, cvPrep, cvScore } from './cv.js';
 
-const VERSION = '4.2.6';
+const VERSION = '4.2.7';
 // 4.0.3: وسم القراءات لكل طلب على حدة (كان متغيراً واحداً يختلط بين الطلبات المتزامنة)
 const ALS = new AsyncLocalStorage();
 const sigOf = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + str.length; };
@@ -696,6 +696,7 @@ export class Db {
         if (req.method === 'POST' && (p === '/auth' || p === '/tg/login/start') && this.rlHit(req, 'login', 40, 5000)) return json({ error: 'محاولات كثيرة، انتظر 10 دقائق ثم أعد المحاولة' }, 429);
         if (req.method === 'GET' && /^\/(j|go)\//.test(p) && this.rlHit(req, 'page', 200, 20000)) return new Response('محاولات كثيرة، أعد المحاولة بعد 10 دقائق', { status: 429, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       }
+      if (req.method === 'POST' && p === '/admin/backup/send') { if (!this.keyOk(req)) return json({ error: 'غير مصرح' }, 401); return await this.sendBackup(req, url.searchParams); }   // قبل قراءة الجسم كـ JSON
       const b = req.method === 'POST' ? await body(req) : {};
       // ----- عامة / للجالب -----
       if (req.method === 'GET' && p === '/') return this.home();
@@ -720,6 +721,8 @@ export class Db {
         if (b.k === 'notif_save') this.evAdd('nt', 'save');
         if (b.k === 'notif_each') { const sh = Math.min(5, +b.shown || 0), mo = Math.min(500, +b.more || 0); if (sh) this.evAdd('nt', 'shown', sh); if (mo) this.evAdd('nt', 'more', mo); this.evAdd('nt', 'batches'); }
         if (b.k === 'media') this.evAdd('media_app');
+        // 4.2.7: زر الفلتر الموحّد في التطبيق (أعداد فقط)
+        if (b.k === 'flt') for (const x of String(b.v || '').split(',').slice(0, 9)) if (['open', 'apply', 'clear', 'gov', 'cat', 'int', 'new', 'exp', 'shared', 'sort'].includes(x)) this.evAdd('flt', x);
         return json({ ok: true });
       }
       if (req.method === 'POST' && p === '/client/ping') return this.clientPing(req, b);
@@ -1544,7 +1547,7 @@ export class Db {
     } else if (k === 'lb') {
       const st = this.libStats(), cfg = this.libCfg();
       const rs = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_restore'`) || {}).v || 'null');
-      text = `📚 مكتبة الملفات\n\nالمجموع: ${st.total}\n✅ مجانية: ${st.free} (في القناة القديمة @${cfg.lib}: ${st.pub})\n👥 في مجموعة المكتبة @${this.libGroup()}: ${(this.one(`SELECT COUNT(*) n FROM learn WHERE gmsg>0`) || {}).n || 0} • 📂 بلا تصنيف ${this.miscCount()}\n⚠️ محمية: ${st.prot}\n❔ غير معروفة: ${st.unk}\n🗄 في أرشيفك الخاص: ${st.arch}\n🤖 نسخة عند البوت: ${st.bot}\n\nمن أين جاءت:\n🎓 قنوات التعلّم: ${st.chan} (أسبوع: +${this.evSum('lib_chan', 7)})\n🔎 البحث عن الملفات: ${st.srch} (أسبوع: +${this.evSum('lib_srch_new', 7)} من ${this.evSum('lib_srch_q', 7)} بحث)${(() => { const q = this.libQueue(); return q.length ? `\n⏳ بحث بانتظار الجولة: ${q.map(x => '«' + x.q + '»').join('، ')}` : ''; })()}${rs ? `\n\n♻️ استعادة جارية إلى @${rs.to}` : ''}\n\nالمجانية فقط تُنشر في المكتبة العامة. المحمية وغير المعروفة في أرشيفك فقط.`;
+      text = `📚 مكتبة الملفات\n${this.libPaused() ? '⏸ الجلب التلقائي متوقف (تشغيله من «👥 مجموعة المكتبة»)' : '▶️ الجلب التلقائي يعمل'}\n\nالمجموع: ${st.total}\n✅ مجانية: ${st.free} (في القناة القديمة @${cfg.lib}: ${st.pub})\n👥 في مجموعة المكتبة @${this.libGroup()}: ${(this.one(`SELECT COUNT(*) n FROM learn WHERE gmsg>0`) || {}).n || 0} • 📂 بلا تصنيف ${this.miscCount()}\n⚠️ محمية: ${st.prot}\n❔ غير معروفة: ${st.unk}\n🗄 في أرشيفك الخاص: ${st.arch}\n🤖 نسخة عند البوت: ${st.bot}\n\nمن أين جاءت:\n🎓 قنوات التعلّم: ${st.chan} (أسبوع: +${this.evSum('lib_chan', 7)})\n🔎 البحث عن الملفات: ${st.srch} (أسبوع: +${this.evSum('lib_srch_new', 7)} من ${this.evSum('lib_srch_q', 7)} بحث)${(() => { const q = this.libQueue(); return q.length ? `\n⏳ بحث بانتظار الجولة: ${q.map(x => '«' + x.q + '»').join('، ')}` : ''; })()}${rs ? `\n\n♻️ استعادة جارية إلى @${rs.to}` : ''}\n\nالمجانية فقط تُنشر في المكتبة العامة. المحمية وغير المعروفة في أرشيفك فقط.`;
       kb = [[{ text: `❔ غير معروفة (${st.unk})`, callback_data: 'lq:unk:0' }, { text: `⚠️ محمية (${st.prot})`, callback_data: 'lq:prot:0' }], [{ text: `✅ مجانية (${st.free})`, callback_data: 'lq:free:0' }],
         [{ text: '👥 مجموعة المكتبة', callback_data: 'lg' }, { text: `📁 أقسام المكتبة${this.secPending() ? ' (' + this.secPending() + ')' : ''}`, callback_data: 'ls' }],
         [{ text: `📂 ملفات بلا تصنيف (${this.miscCount()})`, callback_data: 'lu' }, { text: `🗂 أقسامي (${this.manSecs(true).length})`, callback_data: 'lk' }],
@@ -1663,6 +1666,7 @@ export class Db {
       }
       return;
     } else if (k === 'lg') {   // 4.0: مجموعة المكتبة
+      if (arg === 'pause' && ad.owner) { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_paused',?)`, this.libPaused() ? '0' : '1'); this.evAdd('lib_pause', this.libPaused() ? 'on' : 'off'); }
       if (arg === 'focus' && ad.owner) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_focus',?)`, this.libFocus() ? '0' : '1');
       if (arg === 'set') { this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)`, 'lg_wait_' + chat, String(Date.now())); return this.botShow(chat, mid, '✍️ أرسل معرّف مجموعة المكتبة الجديدة (مثل @wazifati_library).\nيجب أن تكون عامة، والمواضيع مفعّلة، والبوت وحساب القراءة مشرفين فيها.\nبعدها يُعاد نشر كل الملفات فيها على دفعات تلقائياً.', [[{ text: 'إلغاء', callback_data: 'lg' }]]); }
       const g = this.libGroup();
@@ -1676,8 +1680,8 @@ export class Db {
         ((this.one(`SELECT v FROM meta WHERE k='lib_moved'`) || {}).v === g ? `\n📌 رسالة «انتقلنا» مثبّتة في القناة القديمة.` : '') +
         (err ? `\n\n⚠️ آخر خطأ: ${err}` : '');
       const fb = this.focusBots();
-      text += `\n\n🎯 التركيز على بوتات المكتبات: ${this.libFocus() ? 'مفعّل — تُنشر ملفاتها أولاً، وسحب القنوات والبحث التلقائي متوقفان' : 'معطّل — كل المصادر تعمل'}` + (fb.length ? `\n🤖 ${[...new Set(this.q(`SELECT name, value FROM sources WHERE kind='tgbot' AND enabled=1`).map(r => r.name || r.value))].join(' • ')}` : '');
-      kb = [...(ad.owner ? [[{ text: `🎯 التركيز: ${this.libFocus() ? 'مفعّل ← إيقاف' : 'معطّل ← تفعيل'}`, callback_data: 'lg:focus' }], [{ text: '🔁 تغيير المجموعة', callback_data: 'lg:set' }]] : []), [{ text: '🔄 تحديث', callback_data: 'lg' }, { text: '📚 المكتبة', callback_data: 'lb' }]];
+      text += this.libPaused() ? `\n\n⏸ الجلب التلقائي متوقف: لا فهرسة بوتات ولا سحب قنوات ولا بحث تلقائي. الملفات الموجودة تبقى متاحة، و«🔎 ابحث عن ملفات» يعمل عند طلبك.` : `\n\n🎯 التركيز على بوتات المكتبات: ${this.libFocus() ? 'مفعّل — تُنشر ملفاتها أولاً، وسحب القنوات والبحث التلقائي متوقفان' : 'معطّل — كل المصادر تعمل'}` + (fb.length ? `\n🤖 ${[...new Set(this.q(`SELECT name, value FROM sources WHERE kind='tgbot' AND enabled=1`).map(r => r.name || r.value))].join(' • ')}` : '');
+      kb = [...(ad.owner ? [[{ text: this.libPaused() ? '▶️ تشغيل الجلب التلقائي' : '⏸ إيقاف الجلب التلقائي', callback_data: 'lg:pause' }]] : []), ...(ad.owner ? [[{ text: `🎯 التركيز: ${this.libFocus() ? 'مفعّل ← إيقاف' : 'معطّل ← تفعيل'}`, callback_data: 'lg:focus' }], [{ text: '🔁 تغيير المجموعة', callback_data: 'lg:set' }]] : []), [{ text: '🔄 تحديث', callback_data: 'lg' }, { text: '📚 المكتبة', callback_data: 'lb' }]];
     } else if (k === 'sr') {   // 4.0: مستودع المصادر
       const parts = v.split(':'), id = +parts[2];
       let note = '';
@@ -2631,8 +2635,8 @@ export class Db {
 
   /** 4.0: مصادر الجولة: النشطة + «مرة يومياً» إن مرّ يوم + فحص شهري خفيف لما في المستودع */
   sourcesForRun() {
-    const now = Date.now();
-    const rows = this.q(`SELECT * FROM sources WHERE enabled=1 AND pending=0 AND (tier IS NULL OR tier<>'daily' OR COALESCE(last_run,0) < ?) ORDER BY id`, now - 20 * 3600e3);
+    const now = Date.now(), paused = this.libPaused();
+    const rows = this.q(`SELECT * FROM sources WHERE enabled=1 AND pending=0 AND (tier IS NULL OR tier<>'daily' OR COALESCE(last_run,0) < ?) ORDER BY id`, now - 20 * 3600e3).filter(r => r.kind !== 'tgbot' || !paused);
     const month = new Date(now + 3 * 3600e3).toISOString().slice(0, 7);
     if ((this.one(`SELECT v FROM meta WHERE k='repo_probe'`) || {}).v !== month && new Date(now + 3 * 3600e3).getUTCDate() <= 3) {
       const probe = this.q(`SELECT * FROM sources WHERE repo=1 AND kind IN ('tg','web','rss') ORDER BY id LIMIT 80`).map(r => ({ ...r, probe: 1 }));
@@ -4105,7 +4109,7 @@ export class Db {
       archive: (this.one(`SELECT v FROM meta WHERE k='lib_archive'`) || {}).v || '-1005842061637',
       lib: (this.one(`SELECT v FROM meta WHERE k='lib_public'`) || {}).v || 'wazifati_lib',
       bot: this.botUser(),
-      focus: this.libFocus() ? 1 : 0,
+      focus: this.libFocus() || this.libPaused() ? 1 : 0, paused: this.libPaused() ? 1 : 0,
     };
   }
 
@@ -4450,6 +4454,8 @@ export class Db {
     return ('📁 ' + t).slice(0, 128);
   }
   /** 4.0.1: التركيز على ملفات بوتات المكتبات أولاً (القنوات والبحث التلقائي متوقفان) */
+  /** 4.2.7: إيقاف جلب المكتبة التلقائي (البوتات، القنوات، البحث)؛ الموجود يبقى ويُبحث فيه، وبحث الأدمن اليدوي يعمل */
+  libPaused() { return (this.one(`SELECT v FROM meta WHERE k='lib_paused'`) || {}).v !== '0'; }
   libFocus() { return (this.one(`SELECT v FROM meta WHERE k='lib_focus'`) || {}).v !== '0'; }
   focusBots() { return this.q(`SELECT name, value FROM sources WHERE kind='tgbot' AND enabled=1`).flatMap(r => [r.name, r.value]).filter(Boolean); }
   libGroup() { return (this.one(`SELECT v FROM meta WHERE k='lib_group'`) || {}).v || 'wazifati_library'; }
@@ -4482,14 +4488,14 @@ export class Db {
     // القراءات: الجديد فقط (فهرس جزئي صغير)، والمسح الكامل فقط بعد تغيير ربط قسم/ملف
     const bots = this.focusBots(), ph = bots.map(() => '?').join(',') || "''";
     // ملفات بوتات المكتبات «غير المعروفة» تُعامل مجانية (البوت ينشرها للعموم)؛ مرة كل 3 ساعات
-    if (bots.length && Date.now() - +((this.one(`SELECT v FROM meta WHERE k='lib_bot_unk'`) || {}).v || 0) > 12 * 3600e3) {
+    if (bots.length && !this.libPaused() && Date.now() - +((this.one(`SELECT v FROM meta WHERE k='lib_bot_unk'`) || {}).v || 0) > 12 * 3600e3) {
       this.run(`UPDATE learn INDEXED BY learn_unk SET rights='free' WHERE rights='unk' AND arch>0 AND ftype IS NOT NULL AND hidden=0 AND provider IN (${ph})`, ...bots);
       this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('lib_bot_unk',?)`, String(Date.now()));
     }
     const full = (this.one(`SELECT v FROM meta WHERE k='lib_regroup'`) || {}).v === '1';
     const cols = `id, title, specs, doctype, lang, rights, publisher, fsize, arch, sec, section, gmsg, gtopic, nolib`;
     // 4.2.3: إن لم تجد الجولة السابقة عملاً (لا نشر ولا حذف ولا وصف) نتوقف عن مسح الملفات 20 دقيقة (كانت تقرأ حتى 400 صف في كل استدعاء)
-    let idle = null; if (!full) { try { idle = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_gq_idle'`) || {}).v || 'null'); } catch (_) { /* */ } if (idle && Date.now() - idle.at >= 20 * 60e3) idle = null; }
+    let idle = null; if (!full) { try { idle = JSON.parse((this.one(`SELECT v FROM meta WHERE k='lib_gq_idle'`) || {}).v || 'null'); } catch (_) { /* */ } if (idle && Date.now() - idle.at >= (this.libPaused() ? 180 : 20) * 60e3) idle = null; }
     const rows = idle ? [] : full ? this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gq WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 ORDER BY id LIMIT 5000`)
       : this.q(`SELECT ${cols} FROM learn INDEXED BY learn_gn WHERE rights='free' AND hidden=0 AND arch>0 AND nolib=0 AND gmsg IS NULL ORDER BY (provider IN (${ph})) DESC, id LIMIT 400`, ...bots);
     if (full) this.run(`DELETE FROM meta WHERE k='lib_regroup'`);
@@ -5038,7 +5044,7 @@ export class Db {
   /** ما يبحث عنه حساب القراءة في هذه الجولة: طلبات الأدمن + 3 كلمات تلقائية بالتناوب */
   libSearchCfg(n = 1) {
     const rqc = this.rqCfg();
-    if (rqc.eco || rqc.frozen || this.libFocus()) return json({ manual: rqc.frozen ? [] : this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto: [] });
+    if (rqc.eco || rqc.frozen || this.libPaused() || this.libFocus()) return json({ manual: rqc.frozen ? [] : this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto: [] });
     const kw = this.libKw(), i = +((this.one(`SELECT v FROM meta WHERE k='lib_kw_i'`) || {}).v || 0) % Math.max(1, kw.length);
     const auto = [...Array(3 * Math.max(1, Math.min(5, n))).keys()].map(j => kw[(i + j) % kw.length]).filter(Boolean).filter((x, j, a) => a.indexOf(x) === j);
     return json({ manual: this.libQueue().map(x => ({ q: x.q, chat: x.chat })), auto });
@@ -6024,6 +6030,7 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
       `⬇ صفحة التحميل: ${page} زيارة${page ? ' (' + by('dl_page') + ')' : ''}`,
       `📦 تحميلات: ${apk}${apk ? ' (' + by('apk') + ')' : ''} • 🤖 ملفات من البوت: ${botf}`,
       `📲 تثبيتات جديدة: ${inst} • 👤 حسابات جديدة: ${acc}`,
+      (() => { const F = { gov: 'المحافظة', cat: 'التصنيف', int: 'اهتماماتي', new: 'الجديد', exp: 'إخفاء المنتهي', shared: 'المشاركات', sort: 'الترتيب' }, o = this.evSumSub('flt', 'open', days); const u = Object.keys(F).map(k => [F[k], this.evSumSub('flt', k, days)]).filter(x => x[1]).sort((a, b) => b[1] - a[1]); return o ? `⚙️ زر الفلتر: فُتح ${o} • طُبّق ${this.evSumSub('flt', 'apply', days)}${u.length ? ' • الأكثر: ' + u.slice(0, 4).map(x => `${x[0]} ${x[1]}`).join('، ') : ''}` : ''; })(),
       (() => { const x = this.evSum('rl_block', days), e = this.evSum('bot_err', days); return x + e ? `🚦 طلبات مشبوهة مُنعت: ${x} • أخطاء البوت: ${e}` : ''; })(),
       (() => { const d = this.evSumSub('upd_fix', 'done', days), r = this.evSumSub('upd_fix', 'restart', days); return d + r ? `🩹 تحديثات عالقة أُصلحت تلقائياً: ${d + r} (أكمل ${d} • أعاد التنزيل ${r})` : ''; })(),
       `🔻 التحويل: ${page} زيارة ← ${apk + botf} تحميل ← ${inst} تثبيت ← ${acc} حساب`,
@@ -6167,6 +6174,30 @@ ${(rel.notes || []).length ? `<div class="c"><b>✨ الجديد في هذه ا�
     // جلسات حسابات تيليغرام مفاتيح دخول كاملة: لا تخرج من الخادم أبداً
     if (tables.tg_secret) tables.tg_secret = tables.tg_secret.filter(r => !/^(session|login)/.test(String(r.k)));
     return json({ exported_at: Date.now(), version: VERSION, tables });
+  }
+
+  /** 4.2.7: النسخة المشفّرة تصل إلى محادثة المالك الخاصة مع البوت بدل ملفات GitHub العامة */
+  async sendBackup(req, sp) {
+    const chat = this.env.TG_CHAT_ID, tok = this.env.TG_BOT_TOKEN;
+    if (!chat || !tok) return json({ ok: false, error: 'البوت غير مهيأ' }, 503);
+    const buf = await req.arrayBuffer(), name = String(sp.get('name') || 'wazifati-backup.enc').replace(/[^\w.-]/g, '').slice(0, 80);
+    // ملف openssl المشفّر يبدأ دائماً بـ Salted__ ← لا نرسل ملفاً غير مشفّر أبداً
+    if (buf.byteLength < 64 || new TextDecoder().decode(buf.slice(0, 8)) !== 'Salted__') return json({ ok: false, error: 'الملف غير مشفّر' }, 400);
+    if (buf.byteLength > 49e6) return json({ ok: false, error: 'الملف أكبر من حد تيليغرام (50 ميغا)' }, 413);
+    const g = await this.tgApi('getChat', { chat_id: chat });
+    if (!g || !g.ok || !g.result || g.result.type !== 'private') return json({ ok: false, error: 'محادثة الإرسال ليست خاصة' }, 409);
+    const fd = new FormData();
+    fd.append('chat_id', String(chat));
+    fd.append('caption', String(sp.get('caption') || '').slice(0, 1000));
+    fd.append('disable_notification', 'true');
+    fd.append('disable_content_type_detection', 'true');
+    fd.append('document', new Blob([buf], { type: 'application/octet-stream' }), name);
+    const r = await fetch(`https://api.telegram.org/bot${tok}/sendDocument`, { method: 'POST', body: fd });
+    const j = await r.json().catch(() => ({})), size = j.result && j.result.document && j.result.document.file_size;
+    const ok = !!j.ok && size === buf.byteLength;
+    this.evAdd('backup', ok ? 'ok' : 'fail');
+    if (ok) this.run(`INSERT OR REPLACE INTO meta(k,v) VALUES('backup_last',?)`, JSON.stringify({ at: Date.now(), size, name }));
+    return json({ ok, size: size || 0, error: ok ? '' : String(j.description || 'حجم الملف المستلم لا يطابق') }, ok ? 200 : 502);
   }
 
   /** 4.2.6: فحص كامل أولاً ثم استبدال داخل معاملة واحدة: إما يكتمل كل شيء أو لا يتغيّر شيء.

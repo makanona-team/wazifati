@@ -1,10 +1,10 @@
 name: نسخ احتياطي مشفّر (Backup)
 
 # يومياً الساعة 00:00 UTC (03:00 فجراً بتوقيت سوريا):
-# يصدّر قاعدة البيانات من Cloudflare Worker، يضغطها ويشفّرها بـ AES-256، ويرفعها كـ Artifact خاص لمدة 30 يوماً (خارج المستودع).
+# يصدّر قاعدة البيانات من Cloudflare Worker، يضغطها ويشفّرها بـ AES-256، ويرسلها البوت ملفاً إلى محادثة المالك الخاصة (لا تُرفع إلى GitHub لأن المستودع عام).
 #
 # خطوات الاسترجاع عند الحاجة:
-# 1) حمّل ملف النسخة المشفّرة من تبويب Actions -> آخر تشغيل -> Artifacts
+# 1) حمّل ملف النسخة المشفّرة من محادثتك مع البوت (ابحث عن wazifati-backup)
 # 2) فكّ التشفير والضغط على حاسوبك:
 #    openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in wazifati-backup-YYYY-MM-DD.json.gz.enc -out backup.json.gz
 #    gunzip backup.json.gz
@@ -54,21 +54,19 @@ jobs:
           if [ -n "$BACKUP_PASS" ]; then PW='كلمة مرور مستقلة ✅'; else PW='⚠️ كلمة مرور التوقيع نفسها (أضف السر BACKUP_PASS)'; fi
           export ENC_PASS
           openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in backup.json.gz -out "$OUT" -pass env:ENC_PASS
+          # نتأكد أن الملف يُفكّ قبل إرساله
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$OUT" -pass env:ENC_PASS | cmp - backup.json.gz || { echo "::error::فشل التحقق من التشفير"; exit 1; }
           rm -f backup.json.gz
-          echo "OUT=$OUT" >> "$GITHUB_ENV"
           read NT NR TOP <<< "$SUM"
           MSG="🗄 نسخة احتياطية يومية ✅ $DATE
           الحجم المضغوط: $((SIZE / 1024)) KB • الجداول: $NT • الصفوف: $NR
           الأكبر: $(echo "$SUM" | cut -d' ' -f3-)
           التشفير: $PW
-          محفوظة مشفّرة 30 يوماً في GitHub Actions."
-          python3 -c "import json,sys;print(json.dumps({'text':sys.argv[1]}))" "$(echo "$MSG" | sed 's/^ *//')" > note.json
-          curl -fsS -X POST -H "X-Key: $WZ_KEY" -H 'Content-Type: application/json' --data-binary @note.json "$WZ_API/tg/notify" > /dev/null || echo "تعذّر إرسال الملخص"
-
-      - name: رفع النسخة المشفّرة كـ Artifact خاص (30 يوماً)
-        uses: actions/upload-artifact@v4
-        with:
-          name: wazifati-db-backup-${{ github.run_id }}
-          path: ${{ env.OUT }}
-          retention-days: 30
-          
+          الملف مشفّر ومحفوظ هنا في محادثتك الخاصة فقط. لا تحذف آخر 7 نسخ."
+          CAP=$(python3 -c "import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))" "$(echo "$MSG" | sed 's/^ *//')")
+          CODE=$(curl -sS --retry 3 --retry-delay 10 -o res.json -w '%{http_code}' -X POST -H "X-Key: $WZ_KEY" -H 'Content-Type: application/octet-stream' --data-binary @"$OUT" "$WZ_API/admin/backup/send?name=$OUT&caption=$CAP" || true)
+          python3 -c "import json;d=json.load(open('res.json'));print('ok=',d.get('ok'),'size=',d.get('size'),'err=',d.get('error'))" || true
+          if [ "$CODE" != "200" ]; then
+            curl -fsS -X POST -H "X-Key: $WZ_KEY" -H 'Content-Type: application/json' --data '{"text":"⚠️ فشل إرسال النسخة الاحتياطية اليومية. راجع Actions ← نسخ احتياطي."}' "$WZ_API/tg/notify" > /dev/null || true
+            echo "::error::فشل إرسال النسخة (HTTP $CODE)"; exit 1
+          fi

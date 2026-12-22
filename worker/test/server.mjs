@@ -116,6 +116,31 @@ for (const t of ['سائق', 'محاسب أول', 'علي بابا للتجار�
   ok('العنوان القديم يُصلح', h(5).title.includes('سائق شاحنة'), h(5));
   ok('عنوان عدّلته أنت لا يُمس', h(6).title.startsWith('7. يشترط'), h(6));
 }
+// ===== 4.2.7: النسخة إلى المحادثة الخاصة + إيقاف المكتبة =====
+{
+  const { D, call, n } = await make();
+  const old = globalThis.fetch; let type = 'private', docs = 0;
+  globalThis.fetch = async (u, o) => { const m = String(u).split('/').pop(); if (m === 'getChat') return new Response(JSON.stringify({ ok: true, result: { type } })); if (m === 'sendDocument') { docs++; return new Response(JSON.stringify({ ok: true, result: { document: { file_size: o.body.get('document').size } } })); } return old(u, o); };
+  const send = async (txt, h) => (await D.fetch(new Request('https://x/admin/backup/send?name=b.enc', { method: 'POST', body: txt, headers: h || K }))).status;
+  const enc = 'Salted__' + 'x'.repeat(500);
+  ok('إرسال النسخة يحتاج المفتاح', await send(enc, {}) === 401 && !docs);
+  ok('ملف غير مشفّر لا يُرسل', await send('{"tables":' + 'x'.repeat(100)) === 400 && !docs);
+  type = 'supergroup'; ok('لا تُرسل إلى مجموعة', await send(enc) === 409 && !docs);
+  type = 'private'; ok('تُرسل إلى المحادثة الخاصة', await send(enc) === 200 && docs === 1);
+  globalThis.fetch = old;
+  const src = async () => (await call('/sources', undefined, K)).j.sources;
+  const cfg = async () => (await call('/tg/libtodo?mode=cfg', undefined, K)).j.cfg;
+  D.run(`UPDATE sources SET enabled=1, pending=0 WHERE kind='tgbot'`); const bots = n(`SELECT COUNT(*) n FROM sources WHERE kind='tgbot'`);
+  const s1 = await src();
+  ok('المكتبة متوقفة افتراضياً والوظائف مستمرة', bots > 0 && !s1.some(x => x.kind === 'tgbot') && s1.length > 5 && (await cfg()).paused === 1, s1.length);
+  ok('لا بحث تلقائي عن ملفات', (await call('/tg/libsearch?n=2', undefined, K)).j.auto.length === 0);
+  let shown; D.botShow = async (c, m, t, kb) => { shown = { t, kb }; };
+  await D.botPanel(1, 1, 'lg:pause', { owner: false }, 1); ok('غير المالك لا يشغّلها', D.libPaused());
+  await D.botPanel(1, 1, 'lg:pause', { owner: true }, 1); ok('المالك يشغّلها بزر', !D.libPaused() && (await src()).some(x => x.kind === 'tgbot'));
+  await D.botPanel(1, 1, 'lb', { owner: true }, 1); ok('لوحة المكتبة تعرض الحالة', shown.t.includes('الجلب التلقائي يعمل'));
+  await call('/client/ev', { k: 'flt', v: 'open,gov,evil' });
+  ok('إحصاء الفلتر', n(`SELECT COUNT(*) n FROM ev WHERE k='flt'`) === 2);
+}
 if (bad) { console.log(`\n${bad} حالة فشلت`); process.exit(1); }
 console.log('\nاختبارات الخادم كلها ناجحة');
 process.exit(0);

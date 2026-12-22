@@ -900,8 +900,8 @@ public class MainActivity extends Activity {
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(dp(this, 10), dp(this, 8), dp(this, 10), 0);
 
-        l.addView(welcomeCard(), lpm(this, -1, -2, 0, 8));
-        l.addView(updateBanner(), lpm(this, -1, -2, 0, 8));
+        // 4.1.2: شاشة مبسطة — شريط التحديث يظهر فقط عند وجود نسخة أحدث (رقم النسخة في «المزيد»)
+        if (Updater.newer(this) != null) l.addView(updateBanner(), lpm(this, -1, -2, 0, 8));
 
         if (guest()) {
             LinearLayout gb = row(this);
@@ -961,88 +961,14 @@ public class MainActivity extends Activity {
         });
         sr.addView(bell);
         bellUi.run();
-        l.addView(sr, lp(-1, -2));
-
-        HorizontalScrollView gs = new HorizontalScrollView(this);
-        gs.setHorizontalScrollBarEnabled(false);
-        LinearLayout gr = row(this);
-        gr.setPadding(0, dp(this, 8), 0, 0);
-        LinkedHashSet<String> quick = new LinkedHashSet<>(Store.set(this, "govs"));
-        quick.remove("unknown"); quick.remove("all"); quick.remove("abroad");
-        if (quick.isEmpty()) quick.addAll(Arrays.asList("deirezzor", "raqqa", "hasakah", "aleppo", "damascus", "remote"));
-        ArrayList<TextView> gchips = new ArrayList<>();
-        ArrayList<String> gkeys = new ArrayList<>();
-        gkeys.add(null);
-        gkeys.addAll(quick);
-        for (String key : gkeys) {
-            TextView t = chip(this, key == null ? "📍 كل المحافظات" : Labels.GOVS.get(key), key == null ? quickGov == null : key.equals(quickGov));
-            LinearLayout.LayoutParams p = lp(-2, -2);
-            p.leftMargin = dp(this, 6);
-            gr.addView(t, p);
-            gchips.add(t);
-            t.setOnClickListener(v -> {
-                quickGov = key;
-                for (int i = 0; i < gchips.size(); i++) setChip(this, gchips.get(i), gkeys.get(i) == null ? quickGov == null : gkeys.get(i).equals(quickGov));
-                applyList();
-            });
-        }
-        gs.addView(gr);
-        if (!guest()) l.addView(gs);
-
-        if (tenders) {   // تصنيفات المناقصات السريعة
-            HorizontalScrollView cs = new HorizontalScrollView(this);
-            cs.setHorizontalScrollBarEnabled(false);
-            LinearLayout cr = row(this);
-            cr.setPadding(0, dp(this, 6), 0, 0);
-            ArrayList<TextView> cchips = new ArrayList<>();
-            ArrayList<String> ckeys = new ArrayList<>();
-            ckeys.add(null);
-            ckeys.addAll(Labels.TCATS.keySet());
-            for (String key : ckeys) {
-                TextView t = chip(this, key == null ? "📑 كل التصنيفات" : Labels.TCATS.get(key), key == null ? quickCat == null : key.equals(quickCat));
-                LinearLayout.LayoutParams p = lp(-2, -2);
-                p.leftMargin = dp(this, 6);
-                cr.addView(t, p);
-                cchips.add(t);
-                t.setOnClickListener(v -> {
-                    quickCat = key;
-                    for (int i = 0; i < cchips.size(); i++) setChip(this, cchips.get(i), ckeys.get(i) == null ? quickCat == null : ckeys.get(i).equals(quickCat));
-                    applyList();
-                });
-            }
-            cs.addView(cr);
-            if (guest()) cs.setVisibility(View.GONE);
-            l.addView(cs);
-        }
-
-        boolean hasFilter = tenders ? !Store.TFilter.of(this).isEmpty() : !Store.Filter.of(this).isEmpty();
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        LinearLayout chips = row(this);
-        chips.setPadding(0, dp(this, 6), 0, dp(this, 6));
-        TextView cFilter = chip(this, "🎯 حسب اهتماماتي", useFilter && hasFilter);
-        TextView cNew = chip(this, "🆕 الجديد", onlyNew);
-        TextView cExp = chip(this, "⏳ إخفاء المنتهي", Store.bool(this, "hide_expired"));
-        TextView cShared = chip(this, "🤝 مشاركات الأصدقاء", onlyShared);
-        TextView cRead = chip(this, "✔ تعليم الكل كمقروء", false);
-        TextView cSort = chip(this, sortLabel(), true);
-        cSort.setOnClickListener(v -> {
-            String cur = sortMode();
-            boolean canMatch = !tenderMode && Match.enabled(this);
-            String next = cur.equals("recent") ? "deadline" : cur.equals("deadline") ? (canMatch ? "match" : "recent") : "recent";
-            Store.p(this).edit().putString("sort", next).apply();
-            cSort.setText(sortLabel());
-            applyList();
-        });
-        if (tenders) cShared.setVisibility(View.GONE);
-        if (guest()) cFilter.setVisibility(View.GONE);
-        for (TextView t : new TextView[]{cSort, cFilter, cNew, cExp, cShared, cRead}) {
-            LinearLayout.LayoutParams p = lp(-2, -2);
-            p.leftMargin = dp(this, 6);
-            chips.addView(t, p);
-        }
-        hs.addView(chips);
-        l.addView(hs);
+        final boolean hasFilter = tenders ? !Store.TFilter.of(this).isEmpty() : !Store.Filter.of(this).isEmpty();
+        fltBtn = chip(this, "⚙ فلتر", false);
+        fltBtn.setPadding(dp(this, 14), dp(this, 10), dp(this, 14), dp(this, 10));
+        fltBtn.setOnClickListener(v -> { hideKeyboard(); filterSheet(tenders, hasFilter); });
+        LinearLayout.LayoutParams fbp = lp(-2, -2);
+        fbp.setMarginStart(dp(this, 8));
+        sr.addView(fltBtn, fbp);
+        l.addView(sr, lpm(this, -1, -2, 0, 8));
 
         if (guest()) {   // 3.4: الزائر يرى اهتماماته التي اختارها مع «تعديل»
             Set<String> gs1 = Store.set(this, "specs"), gv1 = Store.set(this, "govs");
@@ -1056,23 +982,20 @@ public class MainActivity extends Activity {
             ir.addView(ed);
             l.addView(ir);
         }
-        int unseen = 0;
-        for (Store.Job x : all) if (x.seen == 0 && x.tender() == tenders) unseen++;
-        if (unseen > 0 && !onlyNew) {
-            TextView nb = text(this, "↑ " + unseen + (tenders ? " مناقصة جديدة" : " فرصة جديدة") + " منذ آخر فتح", 14, Color.WHITE, true);
-            nb.setBackground(round(this, PRIMARY, 18));
-            nb.setPadding(dp(this, 16), dp(this, 7), dp(this, 16), dp(this, 7));
-            nb.setGravity(Gravity.CENTER);
-            nb.setOnClickListener(v -> { onlyNew = true; show(tab); });
-            LinearLayout.LayoutParams nbp = new LinearLayout.LayoutParams(-2, -2);
-            nbp.gravity = Gravity.CENTER_HORIZONTAL;
-            nbp.bottomMargin = dp(this, 6);
-            l.addView(nb, nbp);
-        }
-
+        // سطر واحد: العدد والترتيب + الجديد + مسح الفلتر
+        LinearLayout ir2 = row(this);
+        ir2.setPadding(dp(this, 4), 0, dp(this, 4), dp(this, 6));
         countLabel = text(this, "", 12, MUTED, false);
-        countLabel.setPadding(dp(this, 4), 0, dp(this, 4), dp(this, 4));
-        l.addView(countLabel);
+        ir2.addView(countLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        newLink = text(this, "", 13, PRIMARY, true);
+        newLink.setPadding(dp(this, 8), dp(this, 6), dp(this, 4), dp(this, 6));
+        newLink.setOnClickListener(v -> { onlyNew = true; applyList(); });
+        ir2.addView(newLink);
+        fltClear = text(this, "✕ مسح الفلتر", 13, RED, true);
+        fltClear.setPadding(dp(this, 8), dp(this, 6), dp(this, 4), dp(this, 6));
+        fltClear.setOnClickListener(v -> { quickGov = null; quickCat = null; onlyNew = false; onlyShared = false; fltEv("clear"); applyList(); });
+        ir2.addView(fltClear);
+        l.addView(ir2);
 
         ListView lv = new ListView(this);
         lv.setDivider(null);
@@ -1106,21 +1029,6 @@ public class MainActivity extends Activity {
         lv.setEmptyView(emptyView(l));
         l.addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        cFilter.setOnClickListener(v -> {
-            if (!hasFilter) { Toast.makeText(this, tenders ? "لم تحدد فلتر المناقصات بعد — من تبويب «فلتري»" : "لم تحدد فلتراً بعد — من تبويب «فلتري»", Toast.LENGTH_SHORT).show(); return; }
-            useFilter = !useFilter; setChip(this, cFilter, useFilter); applyList();
-        });
-        cNew.setOnClickListener(v -> { onlyNew = !onlyNew; setChip(this, cNew, onlyNew); applyList(); });
-        cExp.setOnClickListener(v -> {
-            boolean on = !Store.bool(this, "hide_expired");
-            Store.putBool(this, "hide_expired", on); setChip(this, cExp, on); applyList();
-        });
-        cShared.setOnClickListener(v -> { onlyShared = !onlyShared; setChip(this, cShared, onlyShared); applyList(); });
-        cRead.setOnClickListener(v -> {
-            Store.get(this).markAllSeen();
-            for (Store.Job j : all) j.seen = 1;
-            onlyNew = false; setChip(this, cNew, false); applyList();
-        });
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             public void onTextChanged(CharSequence s, int a, int b, int c) { }
@@ -1129,6 +1037,162 @@ public class MainActivity extends Activity {
         });
         applyList();
         return l;
+    }
+
+    // ===== 4.1.2: زر فلتر واحد بدل ثلاثة صفوف من الأزرار =====
+    private TextView fltBtn, fltClear, newLink;
+
+    private static void fltEv(String v) {
+        try { Sync.ev(new JSONObject().put("k", "flt").put("v", v)); } catch (Throwable ignored) { }
+    }
+
+    /** يحدّث زر الفلتر وسطر العدد بعد كل تغيير. */
+    private void filterUi() {
+        if (fltBtn == null || fltClear == null || newLink == null) return;
+        int temp = (quickGov != null ? 1 : 0) + (tenderMode && quickCat != null ? 1 : 0) + (onlyNew ? 1 : 0) + (onlyShared && !tenderMode ? 1 : 0);
+        fltBtn.setText(temp > 0 ? "⚙ فلتر (" + temp + ")" : "⚙ فلتر");
+        setChip(this, fltBtn, temp > 0);
+        fltBtn.setPadding(dp(this, 14), dp(this, 10), dp(this, 14), dp(this, 10));
+        fltClear.setVisibility(temp > 0 ? View.VISIBLE : View.GONE);
+        int unseen = 0;
+        for (Store.Job x : all) if (x.seen == 0 && x.tender() == tenderMode) unseen++;
+        newLink.setText("✨ " + (unseen > 99 ? "+99" : String.valueOf(unseen)) + " جديدة");
+        newLink.setVisibility(unseen > 0 && !onlyNew && temp == 0 ? View.VISIBLE : View.GONE);
+    }
+
+    /** أزرار اختيار واحد في شبكة من ثلاثة أعمدة. */
+    private View choiceGrid(List<String> keys, List<String> labels, String[] sel) {
+        LinearLayout g = new LinearLayout(this);
+        g.setOrientation(LinearLayout.VERTICAL);
+        ArrayList<TextView> chips = new ArrayList<>();
+        LinearLayout r = null;
+        for (int i = 0; i < keys.size(); i++) {
+            if (i % 3 == 0) { r = row(this); g.addView(r, lpm(this, -1, -2, 0, 6)); }
+            String key = keys.get(i);
+            TextView t = chip(this, labels.get(i), java.util.Objects.equals(key, sel[0]));
+            t.setMinHeight(dp(this, 40));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+            p.setMarginStart(dp(this, 3));
+            p.setMarginEnd(dp(this, 3));
+            r.addView(t, p);
+            chips.add(t);
+            t.setOnClickListener(v -> {
+                sel[0] = key;
+                for (int k = 0; k < chips.size(); k++) setChip(this, chips.get(k), java.util.Objects.equals(keys.get(k), sel[0]));
+            });
+        }
+        for (int i = keys.size(); i % 3 != 0; i++) r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        return g;
+    }
+
+    private Switch sheetSwitch(LinearLayout c, String label, boolean on) {
+        Switch s = new Switch(this);
+        s.setText(label);
+        s.setTextSize(15);
+        s.setTextColor(TEXT);
+        s.setChecked(on);
+        s.setPadding(0, dp(this, 8), 0, dp(this, 8));
+        c.addView(s, lp(-1, -2));
+        return s;
+    }
+
+    private void filterSheet(boolean tenders, boolean hasFilter) {
+        fltEv("open");
+        Dialog[] dh = new Dialog[1];
+        LinearLayout l = fullDialog(tenders ? "فلتر المناقصات" : "فلتر الفرص", dh);
+
+        final String sort0 = sortMode();
+        final String[] so = {sort0}, gv = {quickGov}, ct = {quickCat};
+        LinearLayout c1 = card(this);
+        c1.addView(text(this, "↕ الترتيب", 16, TEXT, true), lpm(this, -1, -2, 0, 8));
+        ArrayList<String> sk = new ArrayList<>(Arrays.asList("recent", "deadline")), sl = new ArrayList<>(Arrays.asList("🕒 الأحدث", "⏳ الأقرب إغلاقاً"));
+        if (!tenders && Match.enabled(this)) { sk.add(0, "match"); sl.add(0, "🎯 الأنسب لي"); }
+        c1.addView(choiceGrid(sk, sl, so));
+        l.addView(c1, lpm(this, -1, -2, 0, 12));
+
+        LinearLayout c2 = card(this);
+        c2.addView(text(this, "👁 العرض", 16, TEXT, true));
+        final Switch wInt = guest() ? null : sheetSwitch(c2, "🎯 حسب اهتماماتي فقط", useFilter && hasFilter);
+        if (wInt != null && !hasFilter) wInt.setEnabled(false);
+        final Switch wNew = sheetSwitch(c2, "✨ الجديد فقط (لم أفتحه)", onlyNew);
+        final boolean exp0 = Store.bool(this, "hide_expired");
+        final Switch wExp = sheetSwitch(c2, "⏳ إخفاء المنتهي", exp0);
+        final Switch wSh = tenders ? null : sheetSwitch(c2, "🤝 مشاركات الأصدقاء فقط", onlyShared);
+        if (!guest()) {
+            TextView ed = text(this, hasFilter ? "تعديل اهتماماتي ←" : "حدّد اهتماماتك أولاً ←", 14, PRIMARY, true);
+            ed.setPadding(0, dp(this, 8), 0, dp(this, 4));
+            ed.setOnClickListener(v -> { dh[0].dismiss(); show(T_FILTER); });
+            c2.addView(ed);
+        }
+        l.addView(c2, lpm(this, -1, -2, 0, 12));
+
+        if (!guest()) {
+            LinkedHashSet<String> gk = new LinkedHashSet<>(Store.set(this, "govs"));
+            gk.addAll(Labels.GOVS.keySet());
+            gk.remove("unknown"); gk.remove("all");
+            ArrayList<String> k = new ArrayList<>(), n = new ArrayList<>();
+            k.add(null); n.add("📍 الكل");
+            for (String x : gk) if (Labels.GOVS.get(x) != null) { k.add(x); n.add(Labels.GOVS.get(x)); }
+            LinearLayout c3 = card(this);
+            c3.addView(text(this, "📍 المحافظة", 16, TEXT, true), lpm(this, -1, -2, 0, 8));
+            c3.addView(choiceGrid(k, n, gv));
+            l.addView(c3, lpm(this, -1, -2, 0, 12));
+            if (tenders) {
+                ArrayList<String> k2 = new ArrayList<>(), n2 = new ArrayList<>();
+                k2.add(null); n2.add("📑 الكل");
+                for (Map.Entry<String, String> e : Labels.TCATS.entrySet()) { k2.add(e.getKey()); n2.add(e.getValue()); }
+                LinearLayout c4 = card(this);
+                c4.addView(text(this, "🗂 تصنيف المناقصة", 16, TEXT, true), lpm(this, -1, -2, 0, 8));
+                c4.addView(choiceGrid(k2, n2, ct));
+                l.addView(c4, lpm(this, -1, -2, 0, 12));
+            }
+        }
+
+        TextView read = text(this, "✔ تعليم الكل كمقروء", 14, PRIMARY, true);
+        read.setGravity(Gravity.CENTER);
+        read.setPadding(0, dp(this, 10), 0, dp(this, 10));
+        read.setOnClickListener(v -> {
+            Store.get(this).markAllSeen();
+            for (Store.Job j : all) j.seen = 1;
+            onlyNew = false;
+            dh[0].dismiss();
+            applyList();
+        });
+        l.addView(read, lp(-1, -2));
+
+        // زر التطبيق ثابت أسفل الشاشة خارج منطقة التمرير
+        LinearLayout foot = row(this);
+        foot.setBackgroundColor(CARD);
+        foot.setPadding(dp(this, 12), dp(this, 8), dp(this, 12), dp(this, 8));
+        Button ok = button(this, "عرض النتائج", true), rs = button(this, "مسح الكل", false);
+        ok.setOnClickListener(v -> {
+            StringBuilder u = new StringBuilder("apply");
+            if (!so[0].equals(sort0)) { Store.p(this).edit().putString("sort", so[0]).apply(); u.append(",sort"); }
+            if (gv[0] != null) u.append(",gov");
+            if (ct[0] != null) u.append(",cat");
+            quickGov = gv[0]; quickCat = ct[0];
+            if (wInt != null && hasFilter) { useFilter = wInt.isChecked(); if (useFilter) u.append(",int"); }
+            onlyNew = wNew.isChecked(); if (onlyNew) u.append(",new");
+            if (wExp.isChecked() != exp0) Store.putBool(this, "hide_expired", wExp.isChecked());
+            if (wExp.isChecked()) u.append(",exp");
+            if (wSh != null) { onlyShared = wSh.isChecked(); if (onlyShared) u.append(",shared"); }
+            fltEv(u.toString());
+            dh[0].dismiss();
+            applyList();
+        });
+        rs.setOnClickListener(v -> {
+            quickGov = null; quickCat = null; onlyNew = false; onlyShared = false; useFilter = false;
+            if (exp0) Store.putBool(this, "hide_expired", false);
+            fltEv("clear");
+            dh[0].dismiss();
+            applyList();
+        });
+        foot.addView(ok, new LinearLayout.LayoutParams(0, -2, 2));
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -2, 1);
+        rp.setMarginStart(dp(this, 8));
+        foot.addView(rs, rp);
+        ((LinearLayout) l.getParent().getParent()).addView(foot, lp(-1, -2));
+        dh[0].show();
     }
 
     // ===== 2.9: التقديم السريع — يلتقط الإيميل والواتساب والهاتف ونماذج التقديم من نص الإعلان =====
@@ -1566,7 +1630,8 @@ public class MainActivity extends Activity {
         }
         adapter.set(out);
         if (!sq.isEmpty()) countLabel.setText("🔎 " + matched + " نتيجة لـ «" + query + "»" + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + " • من أصل " + all.size() + " فرصة");
-        else countLabel.setText(matched + (tenderMode ? " مناقصة" : " فرصة") + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + (all.size() != out.size() ? " من أصل " + all.size() : ""));
+        else countLabel.setText(matched + (tenderMode ? " مناقصة" : " فرصة") + (useF ? " حسب فلترك" : "") + (quickGov != null ? " في " + Labels.GOVS.get(quickGov) : "") + (all.size() != out.size() ? " من أصل " + all.size() : "") + " • " + sortLabel());
+        filterUi();
     }
 
     private static void expiredLast(List<Store.Job> l) {
@@ -5032,13 +5097,6 @@ public class MainActivity extends Activity {
                 .setNegativeButton("لاحقاً", null).show();
     }
 
-    private String roleLabel() {
-        if (guest()) return "👀 زائر";
-        String em = Store.p(this).getString("email", "");
-        if ("eng.feras8585@gmail.com".equalsIgnoreCase(em)) return "🟢 مطوّر التطبيق";
-        return Store.admin(this) ? "🔵 مشرف" : "⚪ مستخدم";
-    }
-
     /** شريط التحديث في الصفحة الرئيسية (3.0.2): نسختك + المتوفر، والضغط ينزّل ويثبّت من داخل التطبيق. */
     private View updateBanner() {
         String cur = Updater.current(this);
@@ -5079,22 +5137,6 @@ public class MainActivity extends Activity {
         b.setOnClickListener(v -> download(n));
         return b;
     }
-
-    private View welcomeCard() {
-        LinearLayout w = row(this);
-        w.setBackground(round(this, PRIMARY_LIGHT, 12));
-        w.setPadding(dp(this, 12), dp(this, 8), dp(this, 12), dp(this, 8));
-        String full = Store.p(this).getString("uname", "").trim();
-        String first = full.isEmpty() ? "" : full.split("\\s+")[0];
-        String hi = guest() || first.isEmpty() ? "مرحباً بك 👋" : "مرحباً " + first + " 👋";
-        w.addView(text(this, hi, 16, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
-        TextView badge = pill(this, roleLabel(), guest() ? MUTED : (Store.admin(this) ? GREEN : PRIMARY));
-        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, -2);
-        bl.setMarginStart(dp(this, 6));
-        w.addView(badge, bl);
-        return w;
-    }
-
 
     @SuppressWarnings("deprecation")
     private Updater.Info pendingUpd;
